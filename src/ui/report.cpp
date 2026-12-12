@@ -1,10 +1,12 @@
 // Copyright (C) 2026 PEVsufferer — SPDX-License-Identifier: GPL-3.0-or-later
 #include "core.hpp"
 #include "pev_identity.hpp"
+#include "report_util.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 
 namespace vc {
@@ -84,6 +86,12 @@ std::vector<Frame> StackFrames(const Report& report) {
     std::vector<Frame> frames;
     for (const auto& line : lines) {
         auto parts = Split(line, '|');
+        // 1.1 writes Module+0xOFFSET; earlier reports kept the two in separate fields.
+        if (const auto plus = parts[0].rfind("+0x"); plus != std::string::npos) {
+            const std::string offset = parts[0].substr(plus + 1);
+            parts[0].resize(plus);
+            parts.insert(parts.begin() + 1, offset);
+        }
         parts.resize(4);
         frames.push_back({parts[0], parts[1], parts[2], parts[3]});
     }
@@ -103,6 +111,18 @@ std::vector<Module> Modules(const Report& report) {
     return modules;
 }
 
+std::vector<Fingerprint> Inventory(const Report& report) {
+    std::vector<Fingerprint> out;
+    for (const auto& line : report.All("Inventory", "module")) {
+        auto p = Split(line, '|');
+        p.resize(6);
+        out.push_back({p[0], p[1], p[2], p[3], p[4], p[5]});
+    }
+    return out;
+}
+
+bool VramOverBudget(const Report& report) { return VramPercent(report) > 100.0; }
+
 double VramPercent(const Report& report) {
     const double usage = std::strtod(report.Get("Gpu", "localUsage").c_str(), nullptr);
     const double budget = std::strtod(report.Get("Gpu", "localBudget").c_str(), nullptr);
@@ -118,25 +138,11 @@ const char* SeverityName(Severity severity) {
 }
 
 std::string ScrubUserPaths(std::string_view text) {
-    // Replaces the account folder in X:\Users\<name>\ (either slash, JSON-doubled or not).
-    std::string out(text);
-    const std::string lower = Lower(out);
-    std::string result;
-    std::size_t copied = 0, at = 0;
-    while ((at = lower.find("users", at)) != std::string::npos) {
-        std::size_t name = at + 5;
-        const bool afterSlash = at > 0 && (out[at - 1] == '\\' || out[at - 1] == '/');
-        while (name < out.size() && (out[name] == '\\' || out[name] == '/')) ++name;
-        at += 5;
-        if (!afterSlash || name == at) continue;
-        const std::size_t end = std::min(out.find_first_of("\\/\"|;\r\n", name), out.size());
-        if (end == name) continue;
-        result.append(out, copied, name - copied);
-        result += "<user>";
-        copied = at = end;
-    }
-    result.append(out, copied);
-    return result;
+    const std::string in(text);
+    std::string out(in.size() * 3 + 16, '\0');  // "<user>" can be longer than the name it replaces
+    RedactUserPaths(in.c_str(), out.data(), out.size());
+    out.resize(std::strlen(out.c_str()));
+    return out;
 }
 
 std::string MarkdownReport(const Report& report) {
@@ -159,14 +165,22 @@ std::string MarkdownReport(const Report& report) {
         md += "Access   : " + access + " of " + report.Get("Exception", "target") + "\n";
     md += "OS       : " + report.Get("System", "os") + "\n";
     md += "CPU      : " + report.Get("System", "cpu") + "\n";
-    md += "GPU      : " + report.Get("Gpu", "name") + " (driver " + report.Get("Gpu", "driver") + ")\n";
-    if (const double vram = VramPercent(report); vram >= 0)
-        md += "VRAM     : " + std::to_string(static_cast<int>(vram + 0.5)) + "% of budget\n";
+    const std::string release = report.Get("Gpu", "driverRelease");
+    md += "GPU      : " + report.Get("Gpu", "name") + " (driver " + report.Get("Gpu", "driver") +
+          (release.empty() ? "" : " = " + release) + ")\n";
+    if (const double vram = VramPercent(report); vram >= 0) {
+        md += "VRAM     : " + std::to_string(static_cast<int>(vram + 0.5)) + "% of budget";
+        if (const auto used = report.Get("Gpu", "localUsageMiB"); !used.empty())
+            md += " (" + used + " of " + report.Get("Gpu", "localBudgetMiB") + " MiB)";
+        md += VramOverBudget(report) ? "  [VRAM OVER-BUDGET]\n" : "\n";
+    }
+    if (const auto set = report.Get("System", "workingSetMiB"); !set.empty())
+        md += "Process  : " + set + " MiB working set, " + report.Get("System", "commitMiB") + " MiB committed\n";
 
     md += "\nStack:\n";
     int shown = 0;
     for (const Frame& f : StackFrames(report)) {
-        md += "  " + f.module + "+" + f.rva + (f.symbol.empty() ? "" : "  " + f.symbol) + "\n";
+        md += "  " + f.Location() + (f.symbol.empty() ? "" : "  " + f.symbol) + "\n";
         if (++shown == 20) break;
     }
 
@@ -176,9 +190,18 @@ std::string MarkdownReport(const Report& report) {
         for (const auto& a : report.All("Dred", "allocation")) md += "  " + a + "\n";
     }
 
+    if (const auto messages = report.All("InfoQueue", "message"); !messages.empty()) {
+        md += "\nD3D12 validation messages:\n";
+        for (const auto& message : messages) md += "  " + message + "\n";
+    }
+
     md += "\nMods:\n";
-    for (const Module& m : Modules(report))
-        if (m.IsAsi()) md += "  " + m.name + " " + m.version + "\n";
+    const auto inventory = Inventory(report);
+    for (const Fingerprint& f : inventory)
+        md += "  " + f.name + " " + f.version + (f.sha256.empty() ? "" : " sha256:" + f.sha256) + "\n";
+    if (inventory.empty())  // reports from before 1.1
+        for (const Module& m : Modules(report))
+            if (m.IsAsi()) md += "  " + m.name + " " + m.version + "\n";
     for (const auto& hook : report.All("Hooks", "hook")) md += "Hook: " + hook + "\n";
     for (const auto& env : report.All("Env", "env")) md += "Env : " + env + "\n";
     if (const auto ini = report.All("ViseIni", "line"); !ini.empty()) {

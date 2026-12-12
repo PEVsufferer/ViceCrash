@@ -24,6 +24,7 @@ std::vector<std::string> Split(std::string_view text, char separator);
 
 struct Frame {
     std::string module, rva, symbol, source;
+    std::string Location() const { return module + "+" + rva; }  // trainer.asi+0x12C7
 };
 std::vector<Frame> StackFrames(const Report& report);  // symbolized stack, else the raw one
 
@@ -34,6 +35,18 @@ struct Module {
 };
 std::vector<Module> Modules(const Report& report);
 
+// A .asi plugin or graphics / overlay DLL, with a truncated SHA-256 of its file.
+struct Fingerprint {
+    std::string name, base, size, version, sha256, path;
+};
+std::vector<Fingerprint> Inventory(const Report& report);
+
+// Opens a .log, a .json or a .dmp (the .log beside either of the last two wins).
+Report LoadReport(const std::filesystem::path& path);
+// ViceCrash_*.log files in a folder, newest first.
+std::vector<std::filesystem::path> RecentReports(const std::filesystem::path& folder, std::size_t limit = 50);
+
+bool VramOverBudget(const Report& report);  // usage above the budget Windows gave the game
 double VramPercent(const Report& report);  // local segment usage / OS budget, -1 if unknown
 
 enum class Severity { Info, Warning, Critical };

@@ -4,6 +4,7 @@
 // asks DbgHelp for symbols (DbgHelp allocates internally, so it must go last).
 #include "asi.hpp"
 #include "pev_identity.hpp"
+#include "report_util.hpp"
 
 #include <dbghelp.h>
 #include <dxgi1_4.h>
@@ -12,6 +13,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 
 namespace vc {
@@ -24,6 +26,7 @@ wchar_t g_asiDir[MAX_PATH], g_exeDir[MAX_PATH], g_exePath[MAX_PATH], g_logDir[MA
 char g_os[128], g_cpu[64];
 HANDLE g_symProcess = nullptr;
 volatile long g_uiLaunched = 0;
+IDXGIAdapter3* volatile g_adapter = nullptr;  // never released once published: the writer may be using it
 
 // Double-buffered so the crash path never reads a half-written environment block.
 char g_env[2][8192];
@@ -255,6 +258,26 @@ int RawUnwind(const CONTEXT& start, std::uintptr_t* frames, int max) noexcept {
     return n;
 }
 
+// A plugin's .pdb is normally dropped beside it, which need not be the game or ViceCrash folder.
+void AddPluginSymbolPaths() noexcept {
+    static wchar_t search[32768];
+    _snwprintf_s(search, _TRUNCATE, L"%s;%s", g_exeDir, g_asiDir);
+    for (int i = 0; i < g_modCount; ++i) {
+        const std::size_t length = strlen(g_mods[i].name);
+        if (length < 4 || _stricmp(g_mods[i].name + length - 4, ".asi")) continue;
+        g_path[0] = 0;
+        K32GetModuleFileNameExW(GetCurrentProcess(), g_mods[i].handle, g_path, 1024);
+        wchar_t* slash = wcsrchr(g_path, L'\\');
+        if (!slash) continue;
+        *slash = 0;
+        if (wcslen(search) + wcslen(g_path) + 2 < _countof(search) && !wcsstr(search, g_path)) {
+            wcscat_s(search, L";");
+            wcscat_s(search, g_path);
+        }
+    }
+    SymSetSearchPathW(g_symProcess, search);
+}
+
 void WriteSymbolStack(Emitter& out, const Request& request) noexcept {
     HANDLE thread = OpenThread(THREAD_ALL_ACCESS, FALSE, request.threadId);
     if (!thread) return;
@@ -268,6 +291,7 @@ void WriteSymbolStack(Emitter& out, const Request& request) noexcept {
         frame.AddrFrame.Offset = context.Rbp;
         frame.AddrStack.Offset = context.Rsp;
         frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
+        AddPluginSymbolPaths();
         SymRefreshModuleList(g_symProcess);
         for (int i = 0; i < 64; ++i) {
             if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, g_symProcess, thread, &frame, &context, nullptr,
@@ -296,8 +320,10 @@ void WriteSymbolStack(Emitter& out, const Request& request) noexcept {
                 Utf8(line.FileName, file, sizeof(file));
                 _snprintf_s(where, _TRUNCATE, "%s:%lu", file, line.LineNumber);
             }
-            out.Item("%s|0x%llX|%s|%s", module ? module->name : "?", module ? pc - module->base : pc, name,
-                     where);
+            static char text[900];
+            FormatFrame(text, sizeof(text), module ? module->name : "?", module ? pc - module->base : pc, name,
+                        where);
+            out.Item("%s", text);
             out.Flush();
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -349,6 +375,92 @@ void WriteModules(Emitter& out) noexcept {
                  meta.version, meta.company, meta.description, meta.pevinfo, g_path8);
     }
     out.EndList();
+}
+
+// Plugins, and whatever sits between the game and the GPU.
+bool InInventory(const char* name, const wchar_t* path) noexcept {
+    char low[128];
+    strncpy_s(low, name, _TRUNCATE);
+    _strlwr_s(low);
+    const std::size_t length = strlen(low);
+    if (length > 4 && !strcmp(low + length - 4, ".asi")) return true;
+    for (const char* exact : {"dxgi.dll", "d3d11.dll", "d3d12.dll", "d3d12core.dll"})
+        if (!strcmp(low, exact)) return true;
+    for (const char* part : {"overlay", "reshade", "rtsshooks", "specialk", "discordhook", "nvspcap", "eosovh"})
+        if (strstr(low, part)) return true;
+    // Names Windows also owns: only interesting when a copy was loaded from somewhere else (a proxy).
+    wchar_t windows[MAX_PATH] = L"";
+    const UINT n = GetWindowsDirectoryW(windows, MAX_PATH);
+    if (n && !_wcsnicmp(path, windows, n)) return false;
+    for (const char* prefix : {"dinput8.", "version.", "winmm.", "dsound.", "nvngx", "sl.", "libxess", "ffx_",
+                               "amd_fidelityfx"})
+        if (!strncmp(low, prefix, strlen(prefix))) return true;
+    return false;
+}
+
+void WriteInventory(Emitter& out) noexcept {
+    static ModuleMeta meta;
+    out.Section("Inventory");
+    out.List("module");
+    for (int i = 0; i < g_modCount; ++i) {
+        const Mod& m = g_mods[i];
+        g_path[0] = 0;
+        K32GetModuleFileNameExW(GetCurrentProcess(), m.handle, g_path, 1024);
+        if (!InInventory(m.name, g_path)) continue;
+        char hash[65];
+        Sha256File(g_path, hash);
+        hash[16] = 0;  // enough to tell two builds apart
+        Utf8(g_path, g_path8, sizeof(g_path8));
+        ReadModuleMeta(m.base, meta);
+        out.Item("%s|0x%llX|0x%lX|%s|%s|%s", m.name, static_cast<unsigned long long>(m.base), m.size, meta.version,
+                 hash, g_path8);
+        out.Flush();
+    }
+    out.EndList();
+}
+
+// Asked again while crashing, except after a device removal, when the driver may already have freed
+// the game's memory and the last sample from before is the truthful one.
+bool RefreshVideoMemory() noexcept {
+    IDXGIAdapter3* adapter = g_adapter;
+    if (!adapter || g_dred.captured) return false;
+    __try {
+        DXGI_QUERY_VIDEO_MEMORY_INFO local{}, other{};
+        if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))) return false;
+        g_gpu.localUsage = local.CurrentUsage;
+        g_gpu.localBudget = local.Budget;
+        if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &other))) {
+            g_gpu.nonLocalUsage = other.CurrentUsage;
+            g_gpu.nonLocalBudget = other.Budget;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void WriteGpu(Emitter& out) noexcept {
+    const bool fresh = g_gpu.valid && RefreshVideoMemory();
+    out.Section("Gpu");
+    out.Field("name", "%s", g_gpu.valid ? g_gpu.name : "unknown (not sampled yet)");
+    if (!g_gpu.valid) return;
+    const unsigned id = g_gpu.vendorId;
+    out.Field("vendor", "%s", id == 0x10DE ? "NVIDIA" : id == 0x1002 ? "AMD" : id == 0x8086 ? "Intel" : "other");
+    out.Field("driver", "%s", g_gpu.driver);
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (id == 0x10DE && sscanf_s(g_gpu.driver, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+        const unsigned release = (c % 10) * 10000 + d;  // 32.0.16.1742 is GeForce driver 617.42
+        out.Field("driverRelease", "%u.%02u", release / 100, release % 100);
+    }
+    out.Field("dedicated", "%llu", g_gpu.dedicatedBytes);
+    out.Field("localUsage", "%llu", g_gpu.localUsage);
+    out.Field("localBudget", "%llu", g_gpu.localBudget);
+    out.Field("localUsageMiB", "%llu", g_gpu.localUsage >> 20);
+    out.Field("localBudgetMiB", "%llu", g_gpu.localBudget >> 20);
+    out.Field("nonLocalUsage", "%llu", g_gpu.nonLocalUsage);
+    out.Field("nonLocalBudget", "%llu", g_gpu.nonLocalBudget);
+    out.Field("sampled", "%s", fresh ? "at crash" : "by the last periodic sample");
+    if (g_gpu.localBudget && g_gpu.localUsage > g_gpu.localBudget) out.Field("flag", "[VRAM OVER-BUDGET]");
 }
 
 HANDLE CreateNew(const wchar_t* path) noexcept {
@@ -487,13 +599,18 @@ void Emitter::Section(const char* name) noexcept {
     firstField_ = true;
 }
 
+void Emitter::Format(const char* fmt, va_list args) noexcept {
+    _vsnprintf_s(raw_, sizeof(raw_), _TRUNCATE, fmt, args);
+    for (char* p = raw_; *p; ++p)
+        if (*p == '\r' || *p == '\n') *p = ' ';
+    RedactUserPaths(raw_, text_, sizeof(text_));
+}
+
 void Emitter::Field(const char* key, const char* fmt, ...) noexcept {
     va_list args;
     va_start(args, fmt);
-    _vsnprintf_s(text_, sizeof(text_), _TRUNCATE, fmt, args);
+    Format(fmt, args);
     va_end(args);
-    for (char* p = text_; *p; ++p)
-        if (*p == '\r' || *p == '\n') *p = ' ';
     log_.Puts(key);
     log_.Puts("=");
     log_.Puts(text_);
@@ -517,10 +634,8 @@ void Emitter::List(const char* key) noexcept {
 void Emitter::Item(const char* fmt, ...) noexcept {
     va_list args;
     va_start(args, fmt);
-    _vsnprintf_s(text_, sizeof(text_), _TRUNCATE, fmt, args);
+    Format(fmt, args);
     va_end(args);
-    for (char* p = text_; *p; ++p)
-        if (*p == '\r' || *p == '\n') *p = ' ';
     log_.Puts(listKey_);
     log_.Puts("=");
     log_.Puts(text_);
@@ -612,6 +727,9 @@ void SampleRuntime() noexcept {
         InterlockedExchange(&g_envIndex, next);
     }
 
+    DrainInfoQueue();
+    if (g_dred.captured) return;  // keep the VRAM numbers from before the removal
+
     // VRAM: wait for the game's device (or 10 s) so we ask the adapter it really uses.
     static const ULONGLONG started = GetTickCount64();
     static IDXGIAdapter3* adapter = nullptr;
@@ -634,18 +752,19 @@ void SampleRuntime() noexcept {
         }
         factory->Release();
         if (!found) return;
-        if (adapter) adapter->Release();
-        adapter = found;
+        adapter = found;  // at most one earlier reference is left behind, on purpose (see g_adapter)
 
         DXGI_ADAPTER_DESC desc{};
         adapter->GetDesc(&desc);
         Utf8(desc.Description, g_gpu.name, sizeof(g_gpu.name));
+        g_gpu.vendorId = desc.VendorId;
         g_gpu.dedicatedBytes = desc.DedicatedVideoMemory;
         LARGE_INTEGER v{};
         if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v)))
             _snprintf_s(g_gpu.driver, _TRUNCATE, "%u.%u.%u.%u", HIWORD(v.HighPart), LOWORD(v.HighPart),
                         HIWORD(v.LowPart), LOWORD(v.LowPart));
         g_gpu.valid = true;
+        g_adapter = adapter;
     }
     DXGI_QUERY_VIDEO_MEMORY_INFO local{}, other{};
     if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))) {
@@ -718,8 +837,9 @@ void WriteReport(const Request& request) noexcept {
     out.List("frame");
     for (int i = 0; i < frameCount; ++i) {
         const Mod* m = FindModule(frames[i]);
-        out.Item("%s|0x%llX||", m ? m->name : "?",
-                 static_cast<unsigned long long>(m ? frames[i] - m->base : frames[i]));
+        char text[200];
+        FormatFrame(text, sizeof(text), m ? m->name : "?", m ? frames[i] - m->base : frames[i], "", "");
+        out.Item("%s", text);
     }
     out.EndList();
     out.Flush();
@@ -732,17 +852,15 @@ void WriteReport(const Request& request) noexcept {
     out.Field("ramTotal", "%llu", memory.ullTotalPhys);
     out.Field("ramFree", "%llu", memory.ullAvailPhys);
     out.Field("commitFree", "%llu", memory.ullAvailPageFile);
-
-    out.Section("Gpu");
-    out.Field("name", "%s", g_gpu.valid ? g_gpu.name : "unknown (not sampled yet)");
-    if (g_gpu.valid) {
-        out.Field("driver", "%s", g_gpu.driver);
-        out.Field("dedicated", "%llu", g_gpu.dedicatedBytes);
-        out.Field("localUsage", "%llu", g_gpu.localUsage);
-        out.Field("localBudget", "%llu", g_gpu.localBudget);
-        out.Field("nonLocalUsage", "%llu", g_gpu.nonLocalUsage);
-        out.Field("nonLocalBudget", "%llu", g_gpu.nonLocalBudget);
+    PROCESS_MEMORY_COUNTERS_EX used{};
+    used.cb = sizeof(used);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&used),
+                                sizeof(used))) {
+        out.Field("workingSetMiB", "%llu", static_cast<unsigned long long>(used.WorkingSetSize >> 20));
+        out.Field("commitMiB", "%llu", static_cast<unsigned long long>(used.PrivateUsage >> 20));
     }
+
+    WriteGpu(out);
 
     out.Section("Dred");
     out.Field("hooked", "%ld", g_hookInstalled);
@@ -783,8 +901,13 @@ void WriteReport(const Request& request) noexcept {
     out.Flush();
 
     if (g_symProcess) WriteSymbolStack(out, request);
-    out.Close();
+    out.Flush();
     WriteMinidump(logPath, request);
+    // Last: hashing files and reading the debug layer are the likeliest to fail in a damaged process.
+    DrainInfoQueue();
+    WriteInfoQueue(out);
+    WriteInventory(out);
+    out.Close();
     LaunchViewer(logPath);
 }
 

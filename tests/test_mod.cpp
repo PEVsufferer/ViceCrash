@@ -14,3 +14,13 @@ extern "C" __declspec(dllexport) int ModUsesRuntime(int n) {
     std::vector<int> v(static_cast<size_t>(n), 1);
     return static_cast<int>(v.size());
 }
+
+// Not exported: only the .pdb can name it, so it proves local symbols were loaded.
+__declspec(noinline) static void HiddenWrite(volatile int* target) {
+    *target = 2;
+}
+
+extern "C" __declspec(dllexport) void ModCrashInternal() {
+    static volatile int* volatile nowhere = nullptr;
+    HiddenWrite(nowhere);
+}

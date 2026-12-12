@@ -38,17 +38,38 @@ struct Loaded {
 
 std::vector<vc::Finding> g_scan;
 std::string g_scanDir, g_status;
+fs::path g_crashDir;  // what the sidebar lists
+std::vector<fs::path> g_recent;
+bool g_sidebar = false;
 
 void Load(const fs::path& path) {
     g_loaded = {};
     g_loaded.path = vc::ToUtf8(path);
-    g_loaded.report = vc::ParseReport(vc::ReadTextFile(path));
+    g_loaded.report = vc::LoadReport(path);
     if (!g_loaded.report.sections.count("Report")) {
         g_loaded.error = "That file is not a ViceCrash report: " + g_loaded.path;
         return;
     }
     g_loaded.findings = vc::Diagnose(g_loaded.report);
     g_loaded.valid = true;
+}
+
+void Open(const fs::path& path) {
+    g_status.clear();
+    Load(path);
+    if (g_loaded.valid) {
+        g_crashDir = path.parent_path();
+        g_recent = vc::RecentReports(g_crashDir);
+    }
+}
+
+// Where the catcher writes when no report has been opened yet.
+fs::path DefaultCrashDir() {
+    wchar_t buffer[MAX_PATH] = L"";
+    const DWORD n = GetEnvironmentVariableW(L"VICECRASH_LOG_DIR", buffer, MAX_PATH);
+    if (n && n < MAX_PATH) return buffer;
+    GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+    return fs::path(buffer).parent_path() / L"ViceCrashLogs";
 }
 
 fs::path PickPath(HWND owner, bool folder) {
@@ -59,7 +80,7 @@ fs::path PickPath(HWND owner, bool folder) {
         dialog->GetOptions(&options);
         dialog->SetOptions(options | FOS_PICKFOLDERS);
     } else {
-        const COMDLG_FILTERSPEC filter{L"ViceCrash report (*.log)", L"*.log"};
+        const COMDLG_FILTERSPEC filter{L"ViceCrash report (*.log;*.json;*.dmp)", L"*.log;*.json;*.dmp"};
         dialog->SetFileTypes(1, &filter);
     }
     fs::path picked;
@@ -145,6 +166,8 @@ void VramBar(const vc::Report& report) {
     };
     char label[96];
     snprintf(label, sizeof(label), "%.1f / %.1f GB budget (%.0f%%)", gb("localUsage"), gb("localBudget"), percent);
+    if (vc::VramOverBudget(report))
+        ImGui::TextColored(SeverityColor(vc::Severity::Critical), "[VRAM OVER-BUDGET]");
     ImGui::PushStyleColor(ImGuiCol_PlotHistogram,
                           SeverityColor(percent >= 95   ? vc::Severity::Critical
                                         : percent >= 85 ? vc::Severity::Warning
@@ -155,7 +178,7 @@ void VramBar(const vc::Report& report) {
 
 void SummaryTab() {
     const auto& r = g_loaded.report;
-    if (ImGui::Button("Copy Safe Discord / GitHub Report")) {
+    if (ImGui::Button("Copy Markdown Report")) {
         ImGui::SetClipboardText(vc::MarkdownReport(r).c_str());
         g_status = "Copied. Windows account names in paths were replaced with <user>.";
     }
@@ -165,8 +188,10 @@ void SummaryTab() {
     ImGui::TextDisabled("Video memory");
     VramBar(r);
     ImGui::Spacing();
-    ImGui::TextDisabled("%s  |  %s  |  %s", r.Get("Report", "time").c_str(), r.Get("Report", "kind").c_str(),
-                        r.Get("System", "os").c_str());
+    std::string facts;  // a dump on its own has no time or OS
+    for (const std::string& fact : {r.Get("Report", "time"), r.Get("Report", "kind"), r.Get("System", "os")})
+        if (!fact.empty()) facts += (facts.empty() ? "" : "  |  ") + fact;
+    ImGui::TextDisabled("%s", facts.c_str());
     if (g_loaded.findings.size() > 1) {
         ImGui::SeparatorText("Also noticed");
         for (std::size_t i = 1; i < g_loaded.findings.size(); ++i)
@@ -181,7 +206,7 @@ void StackTab() {
     const auto& r = g_loaded.report;
     Text(r.Get("Exception", "code") + " " + r.Get("Exception", "name") + " in " + r.Get("Exception", "module") +
          "+" + r.Get("Exception", "rva"));
-    if (BeginRows("stack", {"#", "Module", "Offset", "Symbol", "Source"})) {
+    if (BeginRows("stack", {"#", "Module+Offset", "Symbol", "Source"})) {
         int index = 0;
         for (const auto& f : vc::StackFrames(r)) {
             const int number = index++;
@@ -189,7 +214,7 @@ void StackTab() {
                 return m.name == f.module && m.IsSystem();
             });
             if (hideSystem && system) continue;
-            Row({std::to_string(number), f.module, f.rva, f.symbol, f.source});
+            Row({std::to_string(number), f.Location(), f.symbol, f.source});
         }
         ImGui::EndTable();
     }
@@ -204,7 +229,10 @@ void StackTab() {
 void GpuTab() {
     const auto& r = g_loaded.report;
     Text("GPU: " + r.Get("Gpu", "name"));
-    Text("Driver: " + r.Get("Gpu", "driver"));
+    const std::string release = r.Get("Gpu", "driverRelease");
+    Text("Driver: " + r.Get("Gpu", "driver") + (release.empty() ? "" : "  (" + release + ")"));
+    if (const auto set = r.Get("System", "workingSetMiB"); !set.empty())
+        Text("Game memory: " + set + " MiB working set, " + r.Get("System", "commitMiB") + " MiB committed");
     ImGui::SeparatorText("Video memory");
     VramBar(r);
     Text("Shared (system RAM) usage, bytes: " + r.Get("Gpu", "nonLocalUsage") + " of " +
@@ -212,6 +240,12 @@ void GpuTab() {
     ImGui::SeparatorText("DRED (what the GPU was doing)");
     Text(std::string("D3D12 hook: ") + (r.Get("Dred", "hooked") == "1" ? "installed" : "not installed") +
          "   DRED: " + (r.Get("Dred", "enabled") == "1" ? "enabled" : "not enabled"));
+    if (const std::string status = r.Get("InfoQueue", "status"); !status.empty()) {
+        ImGui::SeparatorText("D3D12 validation messages");
+        Text("Capture: " + status);
+        for (const auto& message : r.All("InfoQueue", "message")) Wrapped(message);
+        ImGui::SeparatorText("DRED");
+    }
     const std::string reason = r.Get("Dred", "reason");
     if (reason.empty()) {
         ImGui::TextDisabled("The GPU device was not reported removed.");
@@ -245,6 +279,22 @@ void ModsTab() {
     if (const auto ini = r.All("ViseIni", "line"); !ini.empty()) {
         ImGui::SeparatorText("vise.ini");
         for (const auto& line : ini) Text(line);
+    }
+    if (const auto inventory = vc::Inventory(r); !inventory.empty()) {
+        ImGui::SeparatorText("Plugin and graphics DLL fingerprints");
+        // Sized to its rows: the plugin table below takes whatever height is left.
+        const float height = ImGui::GetTextLineHeightWithSpacing() *
+                             static_cast<float>(std::min<std::size_t>(inventory.size() + 2, 12));
+        if (ImGui::BeginTable("inventory", 6,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable |
+                                  ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY,
+                              ImVec2(0, height))) {
+            for (const char* c : {"Module", "Base", "Size", "Version", "SHA-256", "Path"})
+                ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableHeadersRow();
+            for (const auto& f : inventory) Row({f.name, f.base, f.size, f.version, f.sha256, f.path});
+            ImGui::EndTable();
+        }
     }
     ImGui::SeparatorText("Loaded .asi plugins");
     const auto modules = vc::Modules(r);
@@ -282,18 +332,35 @@ void Draw(HWND window) {
     ImGui::SetNextWindowSize(viewport->WorkSize);
     ImGui::Begin("##main", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    if (ImGui::Button(g_sidebar ? "<< History" : "History >>")) {
+        g_sidebar = !g_sidebar;
+        g_recent = vc::RecentReports(g_crashDir);
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Open report...")) {
         const fs::path picked = PickPath(window, false);
-        if (!picked.empty()) {
-            g_status.clear();
-            Load(picked);
-        }
+        if (!picked.empty()) Open(picked);
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%s", g_loaded.valid ? g_loaded.path.c_str() : "No report open");
     if (!g_loaded.error.empty()) ImGui::TextColored(SeverityColor(vc::Severity::Warning), "%s", g_loaded.error.c_str());
 
     const float footer = ImGui::GetTextLineHeightWithSpacing();
+    if (g_sidebar) {
+        ImGui::BeginChild("history", ImVec2(250 * g_scale, -footer), ImGuiChildFlags_Borders);
+        ImGui::TextDisabled("Recent crashes");
+        if (g_recent.empty()) Wrapped("No reports in this folder yet.");
+        fs::path clicked;
+        for (const auto& path : g_recent) {
+            std::string label = vc::ToUtf8(path.stem());
+            label.erase(0, sizeof("ViceCrash_") - 1);
+            if (ImGui::Selectable(label.c_str(), g_loaded.path == vc::ToUtf8(path))) clicked = path;
+        }
+        if (!clicked.empty()) Open(clicked);  // outside the loop: it replaces the list
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
+    ImGui::BeginGroup();
     if (ImGui::BeginTabBar("tabs")) {
         const struct {
             const char* name;
@@ -317,6 +384,7 @@ void Draw(HWND window) {
         }
         ImGui::EndTabBar();
     }
+    ImGui::EndGroup();
     ImGui::TextDisabled("%s", PEV_CREDIT);
     ImGui::End();
 }
@@ -353,6 +421,13 @@ bool CreateDevice(HWND window) {
 
 LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (ImGui_ImplWin32_WndProcHandler(window, message, wparam, lparam)) return 1;
+    if (message == WM_DROPFILES) {
+        const HDROP drop = reinterpret_cast<HDROP>(wparam);
+        wchar_t path[MAX_PATH] = L"";
+        if (DragQueryFileW(drop, 0, path, MAX_PATH)) Open(path);
+        DragFinish(drop);
+        return 0;
+    }
     if (message == WM_SIZE && wparam != SIZE_MINIMIZED) {
         g_resizeWidth = LOWORD(lparam);
         g_resizeHeight = HIWORD(lparam);
@@ -395,8 +470,8 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             return g_loaded.valid && !vc::MarkdownReport(g_loaded.report).empty() ? 0 : 2;
         }
         for (int i = 1; i < argc; ++i) {
-            if (!wcscmp(argv[i], L"--crash") && i + 1 < argc) Load(argv[++i]);
-            else if (argv[i][0] != L'-') Load(argv[i]);  // a report dropped on the exe
+            if (!wcscmp(argv[i], L"--crash") && i + 1 < argc) Open(argv[++i]);
+            else if (argv[i][0] != L'-') Open(argv[i]);  // a report dropped on the exe
         }
         LocalFree(argv);
     }
@@ -417,6 +492,8 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                     L"ViceCrash", MB_ICONERROR);
         return 1;
     }
+    DragAcceptFiles(window, TRUE);
+    if (g_crashDir.empty()) g_crashDir = DefaultCrashDir();
     ShowWindow(window, show);
     SetForegroundWindow(window);
 

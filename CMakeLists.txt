@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ViceCrash VERSION 1.0.1 LANGUAGES CXX RC)
+project(ViceCrash VERSION 1.1.0 LANGUAGES CXX RC)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "ViceCrash is x64 only (configure with -A x64)")
@@ -44,12 +44,12 @@ add_library(vicecrash_asi SHARED
 set_target_properties(vicecrash_asi PROPERTIES OUTPUT_NAME ViceCrash PREFIX "" SUFFIX ".asi")
 target_include_directories(vicecrash_asi PRIVATE src/common)
 target_compile_options(vicecrash_asi PRIVATE ${WARNINGS})
-target_link_libraries(vicecrash_asi PRIVATE dbghelp dxgi dxguid advapi32)
+target_link_libraries(vicecrash_asi PRIVATE dbghelp dxgi dxguid advapi32 bcrypt)
 target_link_options(vicecrash_asi PRIVATE /WX)
 vc_version_resource(vicecrash_asi ViceCrash.asi VFT_DLL "ViceCrash crash catcher")
 
 # ---------------------------------------------------------------- viewer
-add_library(vccore STATIC src/ui/report.cpp src/ui/diagnosis_rules.cpp src/ui/preflight.cpp)
+add_library(vccore STATIC src/ui/report.cpp src/ui/diagnosis_rules.cpp src/ui/preflight.cpp src/ui/load.cpp)
 target_include_directories(vccore PUBLIC src/ui PRIVATE src/common)
 target_compile_options(vccore PRIVATE ${WARNINGS})
 
@@ -74,17 +74,19 @@ enable_testing()
 
 add_library(test_mod SHARED tests/test_mod.cpp)
 set_target_properties(test_mod PROPERTIES PREFIX "" SUFFIX ".asi" MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
-target_compile_options(test_mod PRIVATE ${WARNINGS})
+target_compile_options(test_mod PRIVATE ${WARNINGS} /Zi)
+target_link_options(test_mod PRIVATE /DEBUG /PDBALTPATH:test_mod.pdb)
 
 add_executable(crash_test tests/crash_test.cpp)
+target_include_directories(crash_test PRIVATE src/common)
 target_compile_options(crash_test PRIVATE ${WARNINGS})
-target_link_libraries(crash_test PRIVATE vccore d3d12 dxgi dxguid)
+target_link_libraries(crash_test PRIVATE vccore d3d12 dxgi dxguid bcrypt)
 
 add_executable(preflight_scan tests/preflight_scan.cpp)
 target_compile_options(preflight_scan PRIVATE ${WARNINGS})
 target_link_libraries(preflight_scan PRIVATE vccore)
 
-foreach(scenario rules av stack heap handled tdr)
+foreach(scenario rules av stack heap handled tdr plugin infoqueue)
     add_test(NAME crash_test_${scenario}
         COMMAND crash_test ${scenario} $<TARGET_FILE:vicecrash_asi> $<TARGET_FILE:test_mod>)
     set_tests_properties(crash_test_${scenario} PROPERTIES TIMEOUT 120)

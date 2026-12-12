@@ -164,7 +164,8 @@ std::vector<Finding> Diagnose(const Report& report) {
 
     // ---- memory pressure
     if (const double vram = VramPercent(report); vram >= 95.0) {
-        add(reason.empty() ? 55 : 95, Severity::Critical, "Video memory is oversubscribed",
+        add(reason.empty() ? 55 : 95, Severity::Critical,
+            std::string(VramOverBudget(report) ? "[VRAM OVER-BUDGET] " : "") + "Video memory is oversubscribed",
             "The game was using " + std::to_string(static_cast<int>(vram + 0.5)) +
                 "% of the VRAM Windows allows it. Past the budget, textures spill to system RAM, which causes "
                 "stutter, hangs and device removal.",

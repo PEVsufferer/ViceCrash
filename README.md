@@ -5,7 +5,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 ![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6)
 ![DirectX 12 / DRED 1.2](https://img.shields.io/badge/DirectX%2012-DRED%201.2-107C10)
-[![Release: v1.0.0](https://img.shields.io/badge/Release-v1.0.1-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.0.1)
+[![Release: v1.1.0](https://img.shields.io/badge/Release-v1.1.0-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.1.0)
 
 ## What It Does at a Glance
 
@@ -14,8 +14,17 @@
 - 🖥️ **GPU hang and page-fault breadcrumbs.** Turns on D3D12 DRED and records what the GPU was doing when the
   device was removed.
 - 🧠 **Plain-English diagnosis.** The viewer names a probable cause and the first fix to try.
+- 📊 **VRAM and system snapshot.** Video memory usage against budget (flagged `[VRAM OVER-BUDGET]`), GPU and
+  driver version, Windows build and process memory.
+- 🧩 **Plugin and hook DLL inventory.** Every `.asi` and graphics / overlay DLL with base, size, version and a
+  truncated SHA-256, so two builds of a mod can be told apart.
+- 🎯 **Module+offset call stacks.** `plugin.asi+0x12C7`, with function and line when the plugin ships its `.pdb`
+  beside it.
+- 🗂️ **Easy triage.** Drag a `.log`, `.json` or `.dmp` onto the viewer, and click through recent crashes in the
+  **History** sidebar.
 - 🔍 **Pre-flight mod scan.** Finds conflicts and problem files in your game folder before you launch.
-- 📋 **1-click bug report.** Copies Discord / GitHub Markdown with Windows account names scrubbed from paths.
+- 📋 **1-click bug report.** **Copy Markdown Report** builds a GitHub-issue summary with Windows account names
+  scrubbed from paths.
 
 ## 30-Second Quick Start
 
@@ -23,16 +32,17 @@ You need an x64 ASI loader in your game folder.
 
 1. Download `ViceCrash.asi` and `ViceCrashUI.exe` from the
    [latest release](https://github.com/PEVsufferer/ViceCrash/releases/latest).
-2. Drop **both** into the folder your `.asi` plugins load from.
+2. Drop **both** into the folder your `.asi` plugins load from. `ViceCrash.ini` is optional.
 3. Play. If the game crashes, the viewer pops open by itself.
 
 Reports are kept in `ViceCrashLogs\` beside the `.asi` (in `%TEMP%` if that folder is not writable). To check a
 setup without crashing, run `ViceCrashUI.exe`, open **Pre-Flight Scan** and pick the game folder.
 
 > [!IMPORTANT]
-> Share reports with **Copy Safe Discord / GitHub Report**. The raw `.log` and `.json` files are **not**
-> scrubbed: they contain full paths, some mod-tool environment variables and config file lines. The `.dmp` also
-> holds pieces of the game's memory; only send it to someone you trust.
+> Share reports with **Copy Markdown Report**. In the `.log` and `.json`, the account name in `\Users\<name>\`
+> paths is replaced with `<user>`, but they still contain other full paths, some mod-tool environment variables
+> and config file lines. The `.dmp` is **not** redacted and holds pieces of the game's memory; only send it to
+> someone you trust.
 
 ## What You Get
 
@@ -46,28 +56,29 @@ A mod writing through a null pointer (from the test suite):
 <summary>The raw report behind it</summary>
 
 ```
-ViceCrash v1.0.1 by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0
+ViceCrash v1.1.0 by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0
 
 [Report]
-version=1.0.1
+version=1.1.0
 kind=unhandled
 ...
 [Exception]
 code=0xC0000005
 name=ACCESS_VIOLATION
-address=0x7FF8C12812C7
+address=0x7FF8C1281CA7
 module=test_mod.asi
-rva=0x12C7
+rva=0x1CA7
 access=write
 target=0x0
 ...
 [Stack]
-frame=test_mod.asi|0x12C7|ModWriteNull+0x7|
-frame=crash_test.exe|0x4304||
-frame=KERNEL32.DLL|0x2DDA7|BaseThreadInitThunk+0x17|
+frame=test_mod.asi+0x1CA7|ModWriteNull+0x7|
+frame=crash_test.exe+0x663A||
+frame=KERNEL32.DLL+0x2DDA7|BaseThreadInitThunk+0x17|
 ```
 
-A report also holds registers, loaded modules, GPU / VRAM / CPU / RAM / Windows build, DXGI hooks and DRED data.
+A report also holds registers, loaded modules, the fingerprint inventory, GPU / driver / VRAM / CPU / RAM /
+process memory / Windows build, DXGI hooks and DRED data.
 
 </details>
 
@@ -79,6 +90,10 @@ A report also holds registers, loaded modules, GPU / VRAM / CPU / RAM / Windows 
 - `__fastfail` (`0xC0000409`, including `abort()` and buffer-security checks) cannot be caught in-process.
 - A GPU report needs ViceCrash to load before the game creates its D3D12 device, and the game or a mod to call
   `GetDeviceRemovedReason`.
+- A `.dmp` opened without its `.log` shows the exception and module list only, no call stack.
+- After a device removal the VRAM figures are the last sample taken before it (at most a second or so old).
+- `CaptureInfoQueue` needs the Windows "Graphics Tools" optional feature, watches only the game's first D3D12
+  device, and has been tested only without that feature installed (it then reports itself unavailable).
 - The diagnosis is a set of rules, not proof. Treat it as the first thing to try.
 
 ## Technical Details
@@ -105,7 +120,8 @@ game process                                  separate process
   nothing handled them.
 - The D3D12 hook patches `D3D12CreateDevice` in export and import tables. Devices created through
   `ID3D12DeviceFactory`, or through a pointer cached before ViceCrash loaded, are not intercepted.
-- `std::terminate` handlers are per C runtime. Game and mod release builds rarely ship symbols.
+- `std::terminate` handlers are per C runtime. Game and mod release builds rarely ship symbols; a `.pdb` beside a
+  `.asi` is picked up automatically. No symbol server is contacted.
 - Both binaries carry a version resource and a read-only `.pevinfo` section naming project, author and license.
 
 | Path | Contents |
@@ -118,7 +134,13 @@ game process                                  separate process
 </details>
 
 <details>
-<summary><b>Environment variables and output paths</b></summary>
+<summary><b>Settings, environment variables and output paths</b></summary>
+
+`ViceCrash.ini`, beside `ViceCrash.asi`:
+
+| Setting | Effect |
+| --- | --- |
+| `CaptureInfoQueue=1` | Turn on the D3D12 debug layer and put the last 64 validation warnings / errors in the report. Slows the game; needs "Graphics Tools". Default `0`, which adds nothing at run time. |
 
 | Variable | Effect |
 | --- | --- |

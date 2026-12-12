@@ -3,6 +3,7 @@
 // D3D12CreateDevice is redirected through d3d12.dll's export table (GetProcAddress and modules loaded
 // later) and every loaded module's import table (already bound calls). No instruction patching.
 #include "asi.hpp"
+#include "report_util.hpp"
 
 #include <d3d12.h>
 #include <psapi.h>
@@ -33,6 +34,58 @@ VtableHook g_vtables[8];
 int g_vtableCount = 0;
 SRWLOCK g_lock = SRWLOCK_INIT;
 volatile long g_removalSeen = 0;
+
+// ---------------------------------------------------------------- optional validation messages
+
+ID3D12InfoQueue* volatile g_infoQueue = nullptr;
+SRWLOCK g_infoLock = SRWLOCK_INIT;
+char g_messages[64][384];  // ring buffer; g_messageCount keeps counting past 64
+unsigned g_messageCount = 0;
+const char* g_infoStatus = "waiting for the game to create its device";
+
+bool CaptureRequested() noexcept {
+    static const bool requested = [] {
+        wchar_t path[MAX_PATH + 16] = L"";
+        GetModuleFileNameW(g_self, path, MAX_PATH);
+        wchar_t* slash = wcsrchr(path, L'\\');
+        if (!slash) return false;
+        wcscpy_s(slash + 1, _countof(path) - (slash + 1 - path), L"ViceCrash.ini");
+        HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        char text[4096] = "";
+        DWORD read = 0;
+        ReadFile(file, text, sizeof(text) - 1, &read, nullptr);
+        CloseHandle(file);
+        return IniFlag(strncmp(text, "\xEF\xBB\xBF", 3) ? text : text + 3, "CaptureInfoQueue");
+    }();
+    return requested;
+}
+
+// Only before the first device: enabling the debug layer afterwards makes D3D12 remove the device.
+void EnableDebugLayer(PFN_D3D12_GET_DEBUG_INTERFACE get) noexcept {
+    ID3D12Debug* debug = nullptr;
+    if (FAILED(get(IID_PPV_ARGS(&debug)))) {
+        g_infoStatus = "unavailable: install the Windows Graphics Tools optional feature";
+        return;
+    }
+    debug->EnableDebugLayer();
+    debug->Release();
+}
+
+// shortcut: only the first device is watched, and the reference keeps it alive; track devices if a
+// title that recreates its device needs this.
+void WatchMessages(ID3D12Device* device) noexcept {
+    ID3D12InfoQueue* queue = nullptr;
+    if (g_infoQueue || FAILED(device->QueryInterface(IID_PPV_ARGS(&queue)))) return;
+    D3D12_MESSAGE_SEVERITY quiet[] = {D3D12_MESSAGE_SEVERITY_INFO, D3D12_MESSAGE_SEVERITY_MESSAGE};
+    D3D12_INFO_QUEUE_FILTER filter{};
+    filter.DenyList.NumSeverities = _countof(quiet);
+    filter.DenyList.pSeverityList = quiet;
+    queue->AddStorageFilterEntries(&filter);
+    queue->SetMessageCountLimit(4096);
+    g_infoQueue = queue;
+    g_infoStatus = "recording";
+}
 
 const char* OpName(D3D12_AUTO_BREADCRUMB_OP op) noexcept {
     static const char* const names[] = {
@@ -188,6 +241,7 @@ void EnableDred() noexcept {
                            GetProcAddress(d3d12, "D3D12GetDebugInterface"))
                      : nullptr;
     if (!get) return;
+    if (CaptureRequested() && !g_haveDevice) EnableDebugLayer(get);
     ID3D12DeviceRemovedExtendedDataSettings* settings = nullptr;
     if (FAILED(get(IID_PPV_ARGS(&settings)))) return;
     settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
@@ -208,6 +262,7 @@ HRESULT WINAPI CreateDeviceDetour(IUnknown* adapter, D3D_FEATURE_LEVEL level, RE
         ID3D12Device* device = nullptr;
         if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&device)))) {
             HookDevice(device);
+            if (CaptureRequested()) WatchMessages(device);
             g_deviceLuid = device->GetAdapterLuid();
             InterlockedExchange(&g_haveDevice, 1);
             if (g_monitorWake) SetEvent(g_monitorWake);
@@ -278,6 +333,39 @@ void PatchImports(HMODULE module) noexcept {
 }
 
 }  // namespace
+
+void DrainInfoQueue() noexcept {
+    ID3D12InfoQueue* queue = g_infoQueue;
+    // Never wait: if another thread is draining (or died doing it), report what is already stored.
+    if (!queue || !TryAcquireSRWLockExclusive(&g_infoLock)) return;
+    __try {
+        const UINT64 count = queue->GetNumStoredMessages();
+        alignas(D3D12_MESSAGE) static char buffer[4096];
+        for (UINT64 i = count > 64 ? count - 64 : 0; i < count; ++i) {
+            SIZE_T length = sizeof(buffer);
+            auto message = reinterpret_cast<D3D12_MESSAGE*>(buffer);
+            if (FAILED(queue->GetMessage(i, message, &length))) continue;  // too long for the buffer
+            const char* severity = message->Severity == D3D12_MESSAGE_SEVERITY_WARNING ? "warning"
+                                   : message->Severity == D3D12_MESSAGE_SEVERITY_ERROR ? "error"
+                                                                                       : "corruption";
+            _snprintf_s(g_messages[g_messageCount++ % 64], sizeof(g_messages[0]), _TRUNCATE, "%s #%d: %s",
+                        severity, static_cast<int>(message->ID), message->pDescription);
+        }
+        queue->ClearStoredMessages();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    ReleaseSRWLockExclusive(&g_infoLock);
+}
+
+void WriteInfoQueue(Emitter& out) noexcept {
+    if (!CaptureRequested()) return;
+    out.Section("InfoQueue");
+    out.Field("status", "%s", g_infoStatus);
+    out.List("message");
+    for (unsigned i = g_messageCount > 64 ? g_messageCount - 64 : 0; i < g_messageCount; ++i)
+        out.Item("%s", g_messages[i % 64]);
+    out.EndList();
+}
 
 // shortcut: D3D12GetInterface/ID3D12DeviceFactory device creation is not intercepted; hook it if a
 // title ships that path.

@@ -2,6 +2,7 @@
 #pragma once
 #include <windows.h>
 
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 
@@ -30,8 +31,9 @@ private:
         void Flush() noexcept;
     };
     void JsonString(const char* s) noexcept;
+    void Format(const char* fmt, va_list args) noexcept;  // into text_: one line, account names redacted
     Out log_, json_;
-    char text_[4096];
+    char raw_[4096], text_[4096];
     const char* listKey_ = "";
     bool inSection_ = false, firstField_ = true, firstItem_ = true;
 };
@@ -46,6 +48,7 @@ struct Request {
 struct GpuSnapshot {
     char name[256];
     char driver[64];
+    unsigned vendorId;
     std::uint64_t dedicatedBytes;
     std::uint64_t localUsage, localBudget, nonLocalUsage, nonLocalBudget;
     bool valid;
@@ -78,6 +81,8 @@ void SampleRuntime() noexcept;          // VRAM and environment variables; monit
 void WriteReport(const Request& request) noexcept;  // writer thread only
 
 void InstallD3D12Hook() noexcept;  // no-op until d3d12.dll is loaded
+void DrainInfoQueue() noexcept;  // no-op unless ViceCrash.ini asked for validation messages
+void WriteInfoQueue(Emitter& out) noexcept;
 void InstallCrashHandlers() noexcept;
 void ReassertExceptionFilter() noexcept;
 void SubmitReport(const char* kind, const EXCEPTION_RECORD* record, const CONTEXT* context) noexcept;
