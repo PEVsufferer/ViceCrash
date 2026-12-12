@@ -140,6 +140,15 @@ Output is in `build\bin\`.
 
 </details>
 
+## More DirectX 12 & .asi Tools by PEVsufferer
+
+| Tool | What it does |
+| --- | --- |
+| [ViceASI](https://github.com/PEVsufferer/ViceASI) | Small, auditable x64 `.asi` loader with a Setup & Plugin Manager. |
+| [ViceCam](https://github.com/PEVsufferer/ViceCam) | DirectX 12 freecam, teleport and benchmark-tour overlay for controller and keyboard/mouse. |
+| **[ViceCrash](https://github.com/PEVsufferer/ViceCrash)** (this repo) | Crash catcher, D3D12 DRED GPU-fault analyzer and diagnostic viewer. |
+| [ViceMon](https://github.com/PEVsufferer/ViceMon) | In-process DirectX 12 performance overlay and FrameView-compatible CSV benchmarker. |
+
 ## License & Credits
 
 Copyright (C) 2026 **PEVsufferer**. Licensed under the [GNU General Public License v3.0](LICENSE)
