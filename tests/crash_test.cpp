@@ -155,6 +155,16 @@ void Units() {
     CHECK(vc::Diagnose(gpu("960")).front().title == "Video memory is oversubscribed");
     CHECK(vc::Diagnose(gpu("1200")).front().title == "[VRAM OVER-BUDGET] Video memory is oversubscribed");
 
+    // The copied Markdown carries the new fields and no account name.
+    const std::string md = vc::MarkdownReport(
+        vc::ParseReport("[Gpu]\r\nlocalUsage=1200\r\nlocalBudget=1000\r\n[InfoQueue]\r\nmessage=error #1: bad\r\n"
+                        "[Inventory]\r\nmodule=a.asi|0x1|0x2|1.0|0123456789abcdef|C:\\Users\\bo\\a.asi\r\n"
+                        "[Stack]\r\nframe=a.asi+0x10|Tick|C:\\Users\\bo\\a.cpp:3\r\n"));
+    for (const char* wanted : {"[VRAM OVER-BUDGET]", "a.asi 1.0 sha256:0123456789abcdef", "a.asi+0x10  Tick",
+                               "error #1: bad"})
+        CHECK(md.find(wanted) != std::string::npos);
+    CHECK(md.find("\\bo\\") == std::string::npos);
+
     // SHA-256 against the published "abc" vector.
     const fs::path folder = Stage(L"vicecrash_test_units", {});
     WriteText(folder / "abc.bin", "abc");
