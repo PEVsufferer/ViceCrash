@@ -125,6 +125,11 @@ void Rules() {
     CHECK(fault.front().detail.find("#4 DispatchRays") != std::string::npos);
     CHECK(fault.front().detail.find("ShadowMap") != std::string::npos);
 
+    const auto unlocated = vc::Diagnose(vc::ParseReport("[Dred]\r\nreason=0x887A0006\r\npageFaultVA=0x0\r\ndeviceState=7\r\n"));
+    CHECK(unlocated.front().title == "GPU page fault (address not reported)");
+    const auto hung = vc::Diagnose(vc::ParseReport("[Dred]\r\nreason=0x887A0006\r\npageFaultVA=0x0\r\ndeviceState=3\r\n"));
+    CHECK(hung.front().fix.find("rendering mods") != std::string::npos);
+
     CHECK(vc::CheckViseIni("[vise]\r\ntick_hz=60 # ok\r\n[luau]\r\nanything = 1\r\n").empty());
     CHECK(vc::CheckViseIni("[nope]\r\nplugins_dir=..\\x\r\nlog_level=loud\r\n").size() == 3);
 
@@ -166,7 +171,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("diagnosis: %s\n", findings.front().title.c_str());
 
     const std::string banner =
-        "ViceCrash v1.0.0 by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0";
+        "ViceCrash v" VICECRASH_VERSION " by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0";
     CHECK(text.starts_with(banner + "\r\n"));
     CHECK(!report.Get("Report", "salt").empty());
     CHECK(!report.Get("System", "os").empty());
@@ -179,6 +184,9 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(sidecar.starts_with("{\"banner\":\"" + banner + "\""));
     CHECK(sidecar.ends_with("}}\r\n"));
 
+    const fs::path dump = fs::path(reports.front()).replace_extension(L".dmp");
+    CHECK(vc::ReadTextFile(dump, 4) == "MDMP");
+
     if (scenario == L"av") {
         CHECK(exitCode == 0xC0000005);
         CHECK(report.Get("Exception", "name") == "ACCESS_VIOLATION");
@@ -189,7 +197,7 @@ int wmain(int argc, wchar_t** argv) {
         bool credits = false;
         for (const auto& m : vc::Modules(report))
             credits |= m.name == "ViceCrash.asi" && m.pevinfo.find("Author: PEVsufferer") != std::string::npos &&
-                       m.pevinfo.find("(GPL-3.0-or-later);Version: 1.0.0") != std::string::npos &&
+                       m.pevinfo.find("(GPL-3.0-or-later);Version: " VICECRASH_VERSION) != std::string::npos &&
                        m.company == "PEVsufferer" && !m.version.empty();
         CHECK(credits);
     } else if (scenario == L"stack") {

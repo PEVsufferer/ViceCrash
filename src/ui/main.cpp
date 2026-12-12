@@ -389,6 +389,11 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     int argc = 0;
     if (wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+        // For tools and tests: load, diagnose and export a report without a window. 0 = it parsed.
+        if (argc > 2 && !wcscmp(argv[1], L"--verify-report")) {
+            Load(argv[2]);
+            return g_loaded.valid && !vc::MarkdownReport(g_loaded.report).empty() ? 0 : 2;
+        }
         for (int i = 1; i < argc; ++i) {
             if (!wcscmp(argv[i], L"--crash") && i + 1 < argc) Load(argv[++i]);
             else if (argv[i][0] != L'-') Load(argv[i]);  // a report dropped on the exe

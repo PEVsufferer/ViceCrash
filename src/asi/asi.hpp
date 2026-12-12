@@ -59,7 +59,7 @@ struct DredData {
     int breadcrumbCount;
     std::uint64_t pageFaultVA;
     unsigned pageFaultFlags;
-    int deviceState;  // D3D12_DRED_DEVICE_STATE: 1 hung, 2 fault, 3 page fault
+    int deviceState;  // D3D12_DRED_DEVICE_STATE: 3 hung, 6 fault, 7 page fault
     char allocations[48][192];
     int allocationCount;
 };

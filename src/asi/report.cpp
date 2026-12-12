@@ -392,6 +392,30 @@ void LaunchViewer(const wchar_t* logPath) noexcept {
     }
 }
 
+// Last step: DbgHelp allocates and suspends threads, and the text report is already safe on disk.
+void WriteMinidump(const wchar_t* logPath, const Request& request) noexcept {
+    static wchar_t path[MAX_PATH * 2];
+    static EXCEPTION_RECORD record;
+    static CONTEXT context;
+    wcsncpy_s(path, logPath, _TRUNCATE);
+    wchar_t* dot = wcsrchr(path, L'.');
+    if (!dot) return;
+    wcscpy_s(dot, 5, L".dmp");
+    HANDLE file = CreateNew(path);
+    if (file == INVALID_HANDLE_VALUE) return;
+    record = request.record;
+    context = request.context;
+    EXCEPTION_POINTERS pointers{&record, &context};
+    MINIDUMP_EXCEPTION_INFORMATION info{request.threadId, &pointers, FALSE};
+    __try {
+        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+                          static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &info,
+                          nullptr, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    CloseHandle(file);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- Emitter
@@ -760,6 +784,7 @@ void WriteReport(const Request& request) noexcept {
 
     if (g_symProcess) WriteSymbolStack(out, request);
     out.Close();
+    WriteMinidump(logPath, request);
     LaunchViewer(logPath);
 }
 

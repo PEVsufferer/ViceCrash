@@ -5,12 +5,12 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 ![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6)
 ![DirectX 12 / DRED 1.2](https://img.shields.io/badge/DirectX%2012-DRED%201.2-107C10)
-[![Release: v1.0.0](https://img.shields.io/badge/Release-v1.0.0-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.0.0)
+[![Release: v1.0.0](https://img.shields.io/badge/Release-v1.0.1-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.0.1)
 
 ## What It Does at a Glance
 
 - 🛡️ **Zero-config crash catcher.** `ViceCrash.asi` installs vectored and unhandled exception handlers and
-  writes a `.log` + `.json` report when the game dies.
+  writes a `.log` + `.json` report and a `.dmp` minidump when the game dies.
 - 🖥️ **GPU hang and page-fault breadcrumbs.** Turns on D3D12 DRED and records what the GPU was doing when the
   device was removed.
 - 🧠 **Plain-English diagnosis.** The viewer names a probable cause and the first fix to try.
@@ -31,7 +31,8 @@ setup without crashing, run `ViceCrashUI.exe`, open **Pre-Flight Scan** and pick
 
 > [!IMPORTANT]
 > Share reports with **Copy Safe Discord / GitHub Report**. The raw `.log` and `.json` files are **not**
-> scrubbed: they contain full paths, some mod-tool environment variables and config file lines.
+> scrubbed: they contain full paths, some mod-tool environment variables and config file lines. The `.dmp` also
+> holds pieces of the game's memory; only send it to someone you trust.
 
 ## What You Get
 
@@ -45,10 +46,10 @@ A mod writing through a null pointer (from the test suite):
 <summary>The raw report behind it</summary>
 
 ```
-ViceCrash v1.0.0 by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0
+ViceCrash v1.0.1 by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0
 
 [Report]
-version=1.0.0
+version=1.0.1
 kind=unhandled
 ...
 [Exception]
@@ -72,7 +73,9 @@ A report also holds registers, loaded modules, GPU / VRAM / CPU / RAM / Windows 
 
 ## Limitations
 
-- **Not yet tested against a shipping title.** Tests use their own host process and the WARP software GPU.
+- **Not yet tested against a shipping title.** Unit tests use their own host process and the WARP software GPU.
+- Hardware check (RTX 3060 Ti, driver 617.42): a forced device removal gave correct breadcrumbs, but the driver
+  reported it as a hang, with no page-fault address, resource names or marker names.
 - `__fastfail` (`0xC0000409`, including `abort()` and buffer-security checks) cannot be caught in-process.
 - A GPU report needs ViceCrash to load before the game creates its D3D12 device, and the game or a mod to call
   `GetDeviceRemovedReason`.
@@ -135,6 +138,8 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+`build\bin\ViceCrashFaultTest.exe` removes the real GPU device on purpose. Save your work before running it.
 
 Output is in `build\bin\`.
 

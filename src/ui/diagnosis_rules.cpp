@@ -141,8 +141,10 @@ std::vector<Finding> Diagnose(const Report& report) {
                 break;
             }
         const std::string va = report.Get("Dred", "pageFaultVA");
-        if (!va.empty() && va != "0x0") {
-            title = "GPU page fault at " + va;
+        // The driver can know it was a page fault (state 7) without reporting the address.
+        const bool located = !va.empty() && va != "0x0";
+        if (located || report.Get("Dred", "deviceState") == "7") {
+            title = located ? "GPU page fault at " + va : "GPU page fault (address not reported)";
             bool freed = false;
             for (const auto& a : report.All("Dred", "allocation"))
                 if (a.starts_with("recently-freed")) {
@@ -151,10 +153,12 @@ std::vector<Finding> Diagnose(const Report& report) {
                     freed = true;
                     break;
                 }
-            if (!freed) detail += " The GPU read or wrote memory no live resource owns.";
+            if (!freed && located) detail += " The GPU read or wrote memory no live resource owns.";
             fix = "Disable rendering, texture and upscaler mods first. If it still happens without mods, update "
                   "the GPU driver and report it to the game or translation-layer authors with this report.";
         }
+        if (reason == "0x887A0006" && title.starts_with("The GPU hung"))
+            fix += " Also disable rendering mods: some drivers report a bad memory access as a hang.";
         add(90, Severity::Critical, title, detail, fix);
     }
 

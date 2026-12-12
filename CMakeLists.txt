@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ViceCrash VERSION 1.0.0 LANGUAGES CXX RC)
+project(ViceCrash VERSION 1.0.1 LANGUAGES CXX RC)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "ViceCrash is x64 only (configure with -A x64)")
@@ -60,6 +60,14 @@ target_link_libraries(ViceCrashUI PRIVATE vccore imgui d3d11 d3dcompiler dwmapi 
 # 0x800: static imports load from System32 only, never from the (game) folder the exe sits in.
 target_link_options(ViceCrashUI PRIVATE /WX /DEPENDENTLOADFLAG:0x800)
 vc_version_resource(ViceCrashUI ViceCrashUI.exe VFT_APP "ViceCrash diagnostic viewer")
+
+# ---------------------------------------------------------------- hardware fault test
+# Removes the real GPU device on purpose, so it is run by hand and is not part of ctest.
+add_executable(ViceCrashFaultTest tools/dred_fault_test.cpp)
+target_compile_options(ViceCrashFaultTest PRIVATE ${WARNINGS})
+target_link_libraries(ViceCrashFaultTest PRIVATE vccore d3d12 dxgi dxguid d3dcompiler dbghelp)
+target_link_options(ViceCrashFaultTest PRIVATE /WX)
+add_dependencies(ViceCrashFaultTest vicecrash_asi ViceCrashUI)
 
 # ---------------------------------------------------------------- tests
 enable_testing()

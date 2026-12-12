@@ -78,9 +78,15 @@ void ReadBreadcrumbs(const D3D12_AUTO_BREADCRUMB_NODE1* node) noexcept {
         const UINT first = done > 3 ? done - 3 : 0;
         for (UINT i = first; i < total && i < done + 4; ++i) {
             // The history is a ring buffer of 65536 entries.
-            AddLine(g_dred.breadcrumbs, g_dred.breadcrumbCount, 96, "  %s #%u %s",
+            char event[96] = "";  // the BeginEvent / SetMarker text recorded with this op, if any
+            for (UINT c = 0; node->pBreadcrumbContexts && c < node->BreadcrumbContextsCount; ++c) {
+                const D3D12_DRED_BREADCRUMB_CONTEXT& context = node->pBreadcrumbContexts[c];
+                if (context.BreadcrumbIndex == i && context.pContextString)
+                    ObjectName(nullptr, context.pContextString, event, sizeof(event));
+            }
+            AddLine(g_dred.breadcrumbs, g_dred.breadcrumbCount, 96, "  %s #%u %s%s%s",
                     i < done ? "done   " : i == done ? "RUNNING" : "pending", i,
-                    OpName(node->pCommandHistory[i % 65536]));
+                    OpName(node->pCommandHistory[i % 65536]), event[0] ? " " : "", event);
         }
     }
 }
@@ -186,6 +192,11 @@ void EnableDred() noexcept {
     if (FAILED(get(IID_PPV_ARGS(&settings)))) return;
     settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    ID3D12DeviceRemovedExtendedDataSettings1* settings1 = nullptr;  // event names need DRED 1.2
+    if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings1)))) {
+        settings1->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        settings1->Release();
+    }
     settings->Release();
     InterlockedExchange(&g_dredEnabled, 1);
 }
