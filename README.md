@@ -16,8 +16,9 @@
 - 🧠 **Plain-English diagnosis.** The viewer names a probable cause and the first fix to try.
 - 📊 **VRAM and system snapshot.** Video memory usage against budget (flagged `[VRAM OVER-BUDGET]`), GPU and
   driver version, Windows build and process memory.
-- 🧩 **Plugin and hook DLL inventory.** Every `.asi` and graphics / overlay DLL with base, size, version and a
-  truncated SHA-256, so two builds of a mod can be told apart.
+- 🧩 **Plugin and hook DLL inventory.** Every `.asi`, DXGI / Direct3D runtime, overlay and proxy DLL with base,
+  size, version and a truncated SHA-256, so two builds of a mod can be told apart. GPU driver DLLs are not
+  hashed; the full module list still gives their versions.
 - 🎯 **Module+offset call stacks.** `plugin.asi+0x12C7`, with function and line when the plugin ships its `.pdb`
   beside it.
 - 🗂️ **Easy triage.** Drag a `.log`, `.json` or `.dmp` onto the viewer, and click through recent crashes in the
@@ -86,7 +87,8 @@ process memory / Windows build, DXGI hooks and DRED data.
 
 - **Not yet tested against a shipping title.** Unit tests use their own host process and the WARP software GPU.
 - Hardware check (RTX 3060 Ti, driver 617.42): a forced device removal gave correct breadcrumbs, but the driver
-  reported it as a hang, with no page-fault address, resource names or marker names.
+  reported it as a hang, with no page-fault address, resource names or marker names. With v1.1.0 the same run
+  recorded the GPU name, driver release, VRAM budget and fingerprints correctly.
 - `__fastfail` (`0xC0000409`, including `abort()` and buffer-security checks) cannot be caught in-process.
 - A GPU report needs ViceCrash to load before the game creates its D3D12 device, and the game or a mod to call
   `GetDeviceRemovedReason`.
