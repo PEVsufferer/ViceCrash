@@ -1,0 +1,466 @@
+// Copyright (C) 2026 PEVsufferer — SPDX-License-Identifier: GPL-3.0-or-later
+// ViceCrashUI: dark-mode viewer for ViceCrash reports and the pre-flight scanner.
+#include "core.hpp"
+#include "pev_identity.hpp"
+
+#include <windows.h>
+#include <d3d11.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+
+#include <imgui.h>
+#include <imgui_impl_dx11.h>
+#include <imgui_impl_win32.h>
+
+#include <algorithm>
+#include <cstdlib>
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+namespace fs = std::filesystem;
+
+namespace {
+
+ID3D11Device* g_device = nullptr;
+ID3D11DeviceContext* g_context = nullptr;
+IDXGISwapChain* g_swapChain = nullptr;
+ID3D11RenderTargetView* g_target = nullptr;
+UINT g_resizeWidth = 0, g_resizeHeight = 0;
+float g_scale = 1.0f;
+
+struct Loaded {
+    bool valid = false;
+    std::string path, error;
+    vc::Report report;
+    std::vector<vc::Finding> findings;
+} g_loaded;
+
+std::vector<vc::Finding> g_scan;
+std::string g_scanDir, g_status;
+
+void Load(const fs::path& path) {
+    g_loaded = {};
+    g_loaded.path = vc::ToUtf8(path);
+    g_loaded.report = vc::ParseReport(vc::ReadTextFile(path));
+    if (!g_loaded.report.sections.count("Report")) {
+        g_loaded.error = "That file is not a ViceCrash report: " + g_loaded.path;
+        return;
+    }
+    g_loaded.findings = vc::Diagnose(g_loaded.report);
+    g_loaded.valid = true;
+}
+
+fs::path PickPath(HWND owner, bool folder) {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dialog)))) return {};
+    if (folder) {
+        DWORD options = 0;
+        dialog->GetOptions(&options);
+        dialog->SetOptions(options | FOS_PICKFOLDERS);
+    } else {
+        const COMDLG_FILTERSPEC filter{L"ViceCrash report (*.log)", L"*.log"};
+        dialog->SetFileTypes(1, &filter);
+    }
+    fs::path picked;
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(dialog->Show(owner)) && SUCCEEDED(dialog->GetResult(&item))) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+            picked = path;
+            CoTaskMemFree(path);
+        }
+        item->Release();
+    }
+    dialog->Release();
+    return picked;
+}
+
+// ---------------------------------------------------------------- drawing
+
+ImVec4 SeverityColor(vc::Severity severity) {
+    switch (severity) {
+        case vc::Severity::Critical: return {0.95f, 0.36f, 0.38f, 1.0f};
+        case vc::Severity::Warning: return {0.98f, 0.72f, 0.25f, 1.0f};
+        default: return {0.40f, 0.70f, 0.98f, 1.0f};
+    }
+}
+
+void Text(const std::string& text) { ImGui::TextUnformatted(text.c_str()); }
+
+void Wrapped(const std::string& text) {
+    ImGui::PushTextWrapPos(0.0f);
+    Text(text);
+    ImGui::PopTextWrapPos();
+}
+
+void Card(const vc::Finding& finding, int id, const char* heading) {
+    ImGui::PushID(id);
+    ImGui::PushStyleColor(ImGuiCol_Border, SeverityColor(finding.severity));
+    ImGui::BeginChild("card", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::TextColored(SeverityColor(finding.severity), "[%s]", vc::SeverityName(finding.severity));
+    if (heading) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", heading);
+    }
+    Wrapped(finding.title);
+    ImGui::Spacing();
+    Wrapped(finding.detail);
+    ImGui::Spacing();
+    ImGui::TextDisabled("Recommended fix");
+    Wrapped(finding.fix);
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+    ImGui::Spacing();
+}
+
+bool BeginRows(const char* id, std::initializer_list<const char*> columns) {
+    if (!ImGui::BeginTable(id, static_cast<int>(columns.size()),
+                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable |
+                               ImGuiTableFlags_ScrollX,
+                           ImVec2(0, 0)))
+        return false;
+    for (const char* c : columns) ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableHeadersRow();
+    return true;
+}
+
+void Row(std::initializer_list<std::string> cells) {
+    ImGui::TableNextRow();
+    for (const auto& cell : cells) {
+        ImGui::TableNextColumn();
+        Text(cell);
+    }
+}
+
+void VramBar(const vc::Report& report) {
+    const double percent = vc::VramPercent(report);
+    if (percent < 0) {
+        ImGui::TextDisabled("VRAM usage was not sampled.");
+        return;
+    }
+    const auto gb = [&](const char* key) {
+        return std::strtod(report.Get("Gpu", key).c_str(), nullptr) / (1024.0 * 1024 * 1024);
+    };
+    char label[96];
+    snprintf(label, sizeof(label), "%.1f / %.1f GB budget (%.0f%%)", gb("localUsage"), gb("localBudget"), percent);
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram,
+                          SeverityColor(percent >= 95   ? vc::Severity::Critical
+                                        : percent >= 85 ? vc::Severity::Warning
+                                                        : vc::Severity::Info));
+    ImGui::ProgressBar(static_cast<float>(std::min(percent / 100.0, 1.0)), ImVec2(-FLT_MIN, 0), label);
+    ImGui::PopStyleColor();
+}
+
+void SummaryTab() {
+    const auto& r = g_loaded.report;
+    if (ImGui::Button("Copy Safe Discord / GitHub Report")) {
+        ImGui::SetClipboardText(vc::MarkdownReport(r).c_str());
+        g_status = "Copied. Windows account names in paths were replaced with <user>.";
+    }
+    if (!g_status.empty()) ImGui::TextDisabled("%s", g_status.c_str());
+    ImGui::Spacing();
+    Card(g_loaded.findings.front(), 0, "Probable cause");
+    ImGui::TextDisabled("Video memory");
+    VramBar(r);
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s  |  %s  |  %s", r.Get("Report", "time").c_str(), r.Get("Report", "kind").c_str(),
+                        r.Get("System", "os").c_str());
+    if (g_loaded.findings.size() > 1) {
+        ImGui::SeparatorText("Also noticed");
+        for (std::size_t i = 1; i < g_loaded.findings.size(); ++i)
+            Card(g_loaded.findings[i], static_cast<int>(i), nullptr);
+    }
+}
+
+void StackTab() {
+    static bool hideSystem = true;
+    ImGui::Checkbox("Hide Windows system DLLs", &hideSystem);
+    const auto modules = vc::Modules(g_loaded.report);
+    const auto& r = g_loaded.report;
+    Text(r.Get("Exception", "code") + " " + r.Get("Exception", "name") + " in " + r.Get("Exception", "module") +
+         "+" + r.Get("Exception", "rva"));
+    if (BeginRows("stack", {"#", "Module", "Offset", "Symbol", "Source"})) {
+        int index = 0;
+        for (const auto& f : vc::StackFrames(r)) {
+            const int number = index++;
+            const bool system = std::any_of(modules.begin(), modules.end(), [&](const vc::Module& m) {
+                return m.name == f.module && m.IsSystem();
+            });
+            if (hideSystem && system) continue;
+            Row({std::to_string(number), f.module, f.rva, f.symbol, f.source});
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::CollapsingHeader("Registers") && BeginRows("registers", {"Register", "Value"})) {
+        const auto it = r.sections.find("Registers");
+        if (it != r.sections.end())
+            for (const auto& [name, value] : it->second) Row({name, value});
+        ImGui::EndTable();
+    }
+}
+
+void GpuTab() {
+    const auto& r = g_loaded.report;
+    Text("GPU: " + r.Get("Gpu", "name"));
+    Text("Driver: " + r.Get("Gpu", "driver"));
+    ImGui::SeparatorText("Video memory");
+    VramBar(r);
+    Text("Shared (system RAM) usage, bytes: " + r.Get("Gpu", "nonLocalUsage") + " of " +
+         r.Get("Gpu", "nonLocalBudget"));
+    ImGui::SeparatorText("DRED (what the GPU was doing)");
+    Text(std::string("D3D12 hook: ") + (r.Get("Dred", "hooked") == "1" ? "installed" : "not installed") +
+         "   DRED: " + (r.Get("Dred", "enabled") == "1" ? "enabled" : "not enabled"));
+    const std::string reason = r.Get("Dred", "reason");
+    if (reason.empty()) {
+        ImGui::TextDisabled("The GPU device was not reported removed.");
+        return;
+    }
+    Text("Removed reason: " + reason + "   Page fault VA: " + r.Get("Dred", "pageFaultVA"));
+    const auto ops = r.All("Dred", "op");
+    if (ops.empty()) ImGui::TextDisabled("No unfinished command list was recorded.");
+    for (const auto& op : ops) Text(op);
+    if (const auto allocations = r.All("Dred", "allocation");
+        !allocations.empty() && BeginRows("allocations", {"State", "Type", "Name"})) {
+        for (const auto& a : allocations) {
+            auto p = vc::Split(a, '|');
+            p.resize(3);
+            Row({p[0], p[1], p[2]});
+        }
+        ImGui::EndTable();
+    }
+}
+
+void ModsTab() {
+    const auto& r = g_loaded.report;
+    const auto hooks = r.All("Hooks", "hook");
+    ImGui::SeparatorText("Graphics hooks");
+    if (hooks.empty()) ImGui::TextDisabled("No third-party DXGI / Direct3D hooks detected.");
+    for (const auto& h : hooks) ImGui::TextColored(SeverityColor(vc::Severity::Warning), "%s", h.c_str());
+    ImGui::SeparatorText("Environment (LARP_* / VICTORY_*)");
+    const auto env = r.All("Env", "env");
+    if (env.empty()) ImGui::TextDisabled("None set.");
+    for (const auto& e : env) Text(e);
+    if (const auto ini = r.All("ViseIni", "line"); !ini.empty()) {
+        ImGui::SeparatorText("vise.ini");
+        for (const auto& line : ini) Text(line);
+    }
+    ImGui::SeparatorText("Loaded .asi plugins");
+    const auto modules = vc::Modules(r);
+    if (BeginRows("asi", {"Plugin", "Version", "Author / company", "Embedded credits (.pevinfo)", "Path"})) {
+        for (const auto& m : modules)
+            if (m.IsAsi()) Row({m.name, m.version, m.company, m.pevinfo, m.path});
+        ImGui::EndTable();
+    }
+    if (ImGui::CollapsingHeader("All loaded modules") &&
+        BeginRows("modules", {"Module", "Version", "Company", "Path"})) {
+        for (const auto& m : modules) Row({m.name, m.version, m.company, m.path});
+        ImGui::EndTable();
+    }
+}
+
+void ScanTab(HWND window) {
+    Wrapped("Pick the folder with your game executable to check it before playing.");
+    if (ImGui::Button("Choose game folder...")) {
+        const fs::path picked = PickPath(window, true);
+        if (!picked.empty()) {
+            wchar_t system[MAX_PATH] = L"";
+            GetSystemDirectoryW(system, MAX_PATH);
+            g_scanDir = vc::ToUtf8(picked);
+            g_scan = vc::PreflightScan(picked, system);
+        }
+    }
+    if (!g_scanDir.empty()) ImGui::TextDisabled("%s", g_scanDir.c_str());
+    ImGui::Spacing();
+    for (std::size_t i = 0; i < g_scan.size(); ++i) Card(g_scan[i], static_cast<int>(i), nullptr);
+}
+
+void Draw(HWND window) {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::Begin("##main", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    if (ImGui::Button("Open report...")) {
+        const fs::path picked = PickPath(window, false);
+        if (!picked.empty()) {
+            g_status.clear();
+            Load(picked);
+        }
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", g_loaded.valid ? g_loaded.path.c_str() : "No report open");
+    if (!g_loaded.error.empty()) ImGui::TextColored(SeverityColor(vc::Severity::Warning), "%s", g_loaded.error.c_str());
+
+    const float footer = ImGui::GetTextLineHeightWithSpacing();
+    if (ImGui::BeginTabBar("tabs")) {
+        const struct {
+            const char* name;
+            void (*draw)();
+        } tabs[] = {{"Summary & Fixes", SummaryTab}, {"Call Stack", StackTab}, {"GPU & DRED", GpuTab},
+                    {"Mods & Env", ModsTab}};
+        for (const auto& tab : tabs) {
+            if (ImGui::BeginTabItem(tab.name)) {
+                ImGui::BeginChild("body", ImVec2(0, -footer));
+                if (g_loaded.valid) tab.draw();
+                else ImGui::TextDisabled("Open a report, or use Pre-Flight Scan.");
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+        }
+        if (ImGui::BeginTabItem("Pre-Flight Scan")) {
+            ImGui::BeginChild("body", ImVec2(0, -footer));
+            ScanTab(window);
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::TextDisabled("%s", PEV_CREDIT);
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------- window
+
+void CreateTarget() {
+    ID3D11Texture2D* back = nullptr;
+    if (SUCCEEDED(g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back)))) {
+        g_device->CreateRenderTargetView(back, nullptr, &g_target);
+        back->Release();
+    }
+}
+
+bool CreateDevice(HWND window) {
+    DXGI_SWAP_CHAIN_DESC desc{};
+    desc.BufferCount = 2;
+    desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.OutputWindow = window;
+    desc.SampleDesc.Count = 1;
+    desc.Windowed = TRUE;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    // WARP fallback: the viewer must open even when the GPU driver is what just broke.
+    for (const D3D_DRIVER_TYPE type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
+        if (SUCCEEDED(D3D11CreateDeviceAndSwapChain(nullptr, type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                                    &desc, &g_swapChain, &g_device, nullptr, &g_context))) {
+            CreateTarget();
+            return true;
+        }
+    }
+    return false;
+}
+
+LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (ImGui_ImplWin32_WndProcHandler(window, message, wparam, lparam)) return 1;
+    if (message == WM_SIZE && wparam != SIZE_MINIMIZED) {
+        g_resizeWidth = LOWORD(lparam);
+        g_resizeHeight = HIWORD(lparam);
+        return 0;
+    }
+    if (message == WM_DESTROY) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+void Style() {
+    ImGui::StyleColorsDark();
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowPadding = {16, 14};
+    style.FramePadding = {10, 6};
+    style.ItemSpacing = {10, 8};
+    style.FrameRounding = style.TabRounding = 5;
+    style.ChildRounding = 8;
+    style.ChildBorderSize = 1;
+    style.Colors[ImGuiCol_WindowBg] = {0.07f, 0.075f, 0.09f, 1};
+    style.ScaleAllSizes(g_scale);
+}
+
+}  // namespace
+
+int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    // The viewer may sit in a game folder full of proxy DLLs: take system DLLs from System32 only.
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    (void)pev::AnchorIdentity();
+    OutputDebugStringA(PEV_BANNER "\n");
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+
+    int argc = 0;
+    if (wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+        for (int i = 1; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--crash") && i + 1 < argc) Load(argv[++i]);
+            else if (argv[i][0] != L'-') Load(argv[i]);  // a report dropped on the exe
+        }
+        LocalFree(argv);
+    }
+
+    ImGui_ImplWin32_EnableDpiAwareness();
+    g_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    WNDCLASSEXW windowClass{sizeof(windowClass), CS_CLASSDC, WindowProc, 0, 0, instance,
+                            LoadIconW(nullptr, IDI_APPLICATION), LoadCursorW(nullptr, IDC_ARROW), nullptr,
+                            nullptr, L"ViceCrashUI", nullptr};
+    RegisterClassExW(&windowClass);
+    HWND window = CreateWindowW(windowClass.lpszClassName, L"ViceCrash", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+                                CW_USEDEFAULT, static_cast<int>(1000 * g_scale),
+                                static_cast<int>(720 * g_scale), nullptr, nullptr, instance, nullptr);
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    if (!CreateDevice(window)) {
+        MessageBoxW(window, L"ViceCrash could not start Direct3D 11. The report is a plain text file you can open.",
+                    L"ViceCrash", MB_ICONERROR);
+        return 1;
+    }
+    ShowWindow(window, show);
+    SetForegroundWindow(window);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    Style();
+    char windows[MAX_PATH] = "";
+    GetWindowsDirectoryA(windows, MAX_PATH);
+    const std::string font = std::string(windows) + "\\Fonts\\segoeui.ttf";
+    if (GetFileAttributesA(font.c_str()) != INVALID_FILE_ATTRIBUTES)
+        io.Fonts->AddFontFromFileTTF(font.c_str(), 17.0f * g_scale);
+    ImGui_ImplWin32_Init(window);
+    ImGui_ImplDX11_Init(g_device, g_context);
+
+    for (bool running = true; running;) {
+        MSG message;
+        // Idle until there is input; a viewer has no reason to redraw at full rate.
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT);
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+            if (message.message == WM_QUIT) running = false;
+        }
+        if (!running) break;
+        if (g_resizeWidth) {
+            if (g_target) g_target->Release();
+            g_target = nullptr;
+            g_swapChain->ResizeBuffers(0, g_resizeWidth, g_resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
+            g_resizeWidth = 0;
+            CreateTarget();
+        }
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        Draw(window);
+        ImGui::Render();
+        const float clear[4] = {0.07f, 0.075f, 0.09f, 1};
+        g_context->OMSetRenderTargets(1, &g_target, nullptr);
+        g_context->ClearRenderTargetView(g_target, clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        g_swapChain->Present(1, 0);
+    }
+
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    CoUninitialize();
+    return 0;
+}
