@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/banner.png" alt="ViceCrash — part of ViceSuite" width="100%"></p>
 
-> Part of **[ViceSuite](https://github.com/PEVsufferer/ViceSuite)**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · **ViceCrash** · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · [VImenu](https://github.com/PEVsufferer/VImenu). Settings and logs live in `%LOCALAPPDATA%\ViceSuite\ViceCrash\`.
+> Part of **[ViceSuite](https://github.com/PEVsufferer/ViceSuite)**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · **ViceCrash** · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · [VImenu](https://github.com/PEVsufferer/VImenu) · [ViceDrive](https://github.com/PEVsufferer/ViceDrive). Settings and logs live in `%LOCALAPPDATA%\ViceSuite\ViceCrash\`.
 
 # ViceCrash
 
@@ -182,7 +182,8 @@ Output is in `build\bin\`.
 | **[ViceCrash](https://github.com/PEVsufferer/ViceCrash)** (this repo) | Crash catcher, D3D12 DRED GPU-fault analyzer and diagnostic viewer. |
 | [ViceMon](https://github.com/PEVsufferer/ViceMon) | In-process DirectX 12 performance overlay and FrameView-compatible CSV benchmarker. |
 | [VImenu](https://github.com/PEVsufferer/VImenu) | Single-player, offline mod menu and trainer overlay for DirectX 12. |
-| [ViceSuite](https://github.com/PEVsufferer/ViceSuite) | Hub for all five: unified keymap, `%LOCALAPPDATA%\ViceSuite\` layout and the all-in-one bundle. |
+| [ViceDrive](https://github.com/PEVsufferer/ViceDrive) | Digital vehicle dash and custom car radio overlay for DirectX 12. |
+| [ViceSuite](https://github.com/PEVsufferer/ViceSuite) | Hub for all six: unified keymap, `%LOCALAPPDATA%\ViceSuite\` layout and the all-in-one bundle. |
 
 ## License & Credits
 
