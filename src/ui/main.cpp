@@ -68,8 +68,10 @@ fs::path DefaultCrashDir() {
     wchar_t buffer[MAX_PATH] = L"";
     const DWORD n = GetEnvironmentVariableW(L"VICECRASH_LOG_DIR", buffer, MAX_PATH);
     if (n && n < MAX_PATH) return buffer;
-    GetModuleFileNameW(nullptr, buffer, MAX_PATH);
-    return fs::path(buffer).parent_path() / L"ViceCrashLogs";
+    std::error_code ec;
+    const DWORD b = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
+    const fs::path base = (b && b < MAX_PATH) ? fs::path(buffer) : fs::temp_directory_path(ec);
+    return base / L"ViceSuite" / L"ViceCrash" / L"ViceCrashLogs";  // same default as the catcher
 }
 
 fs::path PickPath(HWND owner, bool folder) {
@@ -101,10 +103,28 @@ fs::path PickPath(HWND owner, bool folder) {
 
 ImVec4 SeverityColor(vc::Severity severity) {
     switch (severity) {
-        case vc::Severity::Critical: return {0.95f, 0.36f, 0.38f, 1.0f};
-        case vc::Severity::Warning: return {0.98f, 0.72f, 0.25f, 1.0f};
-        default: return {0.40f, 0.70f, 0.98f, 1.0f};
+        case vc::Severity::Critical: return {1.0f, 0.44f, 0.56f, 1.0f};   // coral #FF708F
+        case vc::Severity::Warning: return {1.0f, 0.69f, 0.18f, 1.0f};    // gold #FFB02E
+        default: return {0.16f, 0.76f, 1.0f, 1.0f};                       // sky #29C2FF
     }
+}
+
+constexpr ImVec4 kMagenta{1.0f, 0.165f, 0.52f, 1.0f};  // #FF2A85
+constexpr ImVec4 kSky{0.16f, 0.76f, 1.0f, 1.0f};       // #29C2FF
+constexpr ImVec4 kGreen{0.25f, 0.85f, 0.45f, 1.0f};
+
+// "[ ARMED ]"-style pill: tinted fill, coloured text, 1px border.
+void Badge(const char* label, ImVec4 color, bool on) {
+    if (!on) color = ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+    const ImVec2 pad = ImGui::GetStyle().FramePadding;
+    const ImVec2 size = ImGui::CalcTextSize(label);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImVec2 q{p.x + size.x + pad.x * 2, p.y + size.y + pad.y};
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, q, ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, 0.16f)), 3 * g_scale);
+    dl->AddRect(p, q, ImGui::GetColorU32(color), 3 * g_scale);
+    dl->AddText({p.x + pad.x, p.y + pad.y / 2}, ImGui::GetColorU32(color), label);
+    ImGui::Dummy({q.x - p.x, q.y - p.y});
 }
 
 void Text(const std::string& text) { ImGui::TextUnformatted(text.c_str()); }
@@ -238,8 +258,15 @@ void GpuTab() {
     Text("Shared (system RAM) usage, bytes: " + r.Get("Gpu", "nonLocalUsage") + " of " +
          r.Get("Gpu", "nonLocalBudget"));
     ImGui::SeparatorText("DRED (what the GPU was doing)");
-    Text(std::string("D3D12 hook: ") + (r.Get("Dred", "hooked") == "1" ? "installed" : "not installed") +
-         "   DRED: " + (r.Get("Dred", "enabled") == "1" ? "enabled" : "not enabled"));
+    const bool hooked = r.Get("Dred", "hooked") == "1", dred = r.Get("Dred", "enabled") == "1";
+    ImGui::AlignTextToFramePadding();
+    Text("D3D12 hook:");
+    ImGui::SameLine();
+    Badge(hooked ? "[ ARMED ]" : "[ NOT ARMED ]", kGreen, hooked);
+    ImGui::SameLine();
+    Text("   DRED:");
+    ImGui::SameLine();
+    Badge(dred ? "[ ACTIVE ]" : "[ INACTIVE ]", kSky, dred);
     if (const std::string status = r.Get("InfoQueue", "status"); !status.empty()) {
         ImGui::SeparatorText("D3D12 validation messages");
         Text("Capture: " + status);
@@ -332,6 +359,17 @@ void Draw(HWND window) {
     ImGui::SetNextWindowSize(viewport->WorkSize);
     ImGui::Begin("##main", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    {  // ViceSuite header accent: magenta title over a 2px magenta-to-sky rule
+        ImGui::TextColored(kMagenta, "VICECRASH");
+        ImGui::SameLine();
+        ImGui::TextDisabled("ViceSuite diagnostics");
+        const ImVec2 a = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x;
+        ImGui::GetWindowDrawList()->AddRectFilledMultiColor(
+            a, {a.x + w, a.y + 2 * g_scale}, ImGui::GetColorU32(kMagenta), ImGui::GetColorU32(kSky),
+            ImGui::GetColorU32(kSky), ImGui::GetColorU32(kMagenta));
+        ImGui::Dummy({w, 4 * g_scale});
+    }
     if (ImGui::Button(g_sidebar ? "<< History" : "History >>")) {
         g_sidebar = !g_sidebar;
         g_recent = vc::RecentReports(g_crashDir);
@@ -446,10 +484,30 @@ void Style() {
     style.WindowPadding = {16, 14};
     style.FramePadding = {10, 6};
     style.ItemSpacing = {10, 8};
-    style.FrameRounding = style.TabRounding = 5;
-    style.ChildRounding = 8;
-    style.ChildBorderSize = 1;
-    style.Colors[ImGuiCol_WindowBg] = {0.07f, 0.075f, 0.09f, 1};
+    style.FrameRounding = style.TabRounding = style.ChildRounding = style.GrabRounding = 3;
+    style.ChildBorderSize = style.FrameBorderSize = 1;
+    // ViceSuite palette: navy #0A0D18 panels, magenta #FF2A85 accents, sky #29C2FF progress/borders.
+    ImVec4* c = style.Colors;
+    c[ImGuiCol_WindowBg] = {0.039f, 0.051f, 0.094f, 1};
+    c[ImGuiCol_ChildBg] = {0.055f, 0.07f, 0.125f, 0.88f};
+    c[ImGuiCol_PopupBg] = {0.039f, 0.051f, 0.094f, 0.96f};
+    c[ImGuiCol_Border] = {0.16f, 0.76f, 1.0f, 0.22f};
+    c[ImGuiCol_FrameBg] = {0.08f, 0.10f, 0.17f, 1};
+    c[ImGuiCol_FrameBgHovered] = {0.12f, 0.15f, 0.24f, 1};
+    c[ImGuiCol_Button] = {1.0f, 0.165f, 0.52f, 0.28f};
+    c[ImGuiCol_ButtonHovered] = {1.0f, 0.165f, 0.52f, 0.55f};
+    c[ImGuiCol_ButtonActive] = {1.0f, 0.165f, 0.52f, 0.8f};
+    c[ImGuiCol_Header] = {1.0f, 0.165f, 0.52f, 0.30f};
+    c[ImGuiCol_HeaderHovered] = {1.0f, 0.165f, 0.52f, 0.50f};
+    c[ImGuiCol_HeaderActive] = {1.0f, 0.165f, 0.52f, 0.75f};
+    c[ImGuiCol_Tab] = {0.08f, 0.10f, 0.17f, 1};
+    c[ImGuiCol_TabHovered] = {1.0f, 0.165f, 0.52f, 0.6f};
+    c[ImGuiCol_TabSelected] = {1.0f, 0.165f, 0.52f, 0.85f};
+    c[ImGuiCol_TabSelectedOverline] = {1.0f, 0.44f, 0.56f, 1};
+    c[ImGuiCol_SeparatorHovered] = c[ImGuiCol_SeparatorActive] = {0.16f, 0.76f, 1.0f, 1};
+    c[ImGuiCol_PlotHistogram] = {0.16f, 0.76f, 1.0f, 1};
+    c[ImGuiCol_CheckMark] = c[ImGuiCol_SliderGrab] = {0.16f, 0.76f, 1.0f, 1};
+    c[ImGuiCol_NavCursor] = {1.0f, 0.165f, 0.52f, 1};
     style.ScaleAllSizes(g_scale);
 }
 
@@ -479,12 +537,16 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     ImGui_ImplWin32_EnableDpiAwareness();
     g_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
     WNDCLASSEXW windowClass{sizeof(windowClass), CS_CLASSDC, WindowProc, 0, 0, instance,
-                            LoadIconW(nullptr, IDI_APPLICATION), LoadCursorW(nullptr, IDC_ARROW), nullptr,
+                            LoadIconW(instance, MAKEINTRESOURCEW(1)), LoadCursorW(nullptr, IDC_ARROW), nullptr,
                             nullptr, L"ViceCrashUI", nullptr};
     RegisterClassExW(&windowClass);
     HWND window = CreateWindowW(windowClass.lpszClassName, L"ViceCrash", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
                                 CW_USEDEFAULT, static_cast<int>(1000 * g_scale),
                                 static_cast<int>(720 * g_scale), nullptr, nullptr, instance, nullptr);
+    if (HICON icon = LoadIconW(instance, MAKEINTRESOURCEW(1))) {  // assets/app.ico, see version.rc.in
+        SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+        SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+    }
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     if (!CreateDevice(window)) {

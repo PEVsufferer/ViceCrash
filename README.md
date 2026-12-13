@@ -36,7 +36,7 @@ You need an x64 ASI loader in your game folder.
 2. Drop **both** into the folder your `.asi` plugins load from. `ViceCrash.ini` is optional.
 3. Play. If the game crashes, the viewer pops open by itself.
 
-Reports are kept in `ViceCrashLogs\` beside the `.asi` (in `%TEMP%` if that folder is not writable). To check a
+Reports are kept in `%LOCALAPPDATA%\ViceSuite\ViceCrash\ViceCrashLogs\` (never the game folder; `%TEMP%` if that is not writable). To check a
 setup without crashing, run `ViceCrashUI.exe`, open **Pre-Flight Scan** and pick the game folder.
 
 > [!IMPORTANT]
@@ -138,7 +138,7 @@ game process                                  separate process
 <details>
 <summary><b>Settings, environment variables and output paths</b></summary>
 
-`ViceCrash.ini`, beside `ViceCrash.asi`:
+`ViceCrash.ini`, in `%LOCALAPPDATA%\ViceSuite\ViceCrash\` (a copy beside `ViceCrash.asi` is still read if that one is missing):
 
 | Setting | Effect |
 | --- | --- |
