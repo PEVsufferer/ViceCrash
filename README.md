@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/banner.png" alt="ViceCrash — part of ViceSuite" width="100%"></p>
 
-> Part of **ViceSuite**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · **ViceCrash** · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · [VImenu](https://github.com/PEVsufferer/VImenu). Settings and logs live in `%LOCALAPPDATA%\ViceSuite\ViceCrash\`.
+> Part of **[ViceSuite](https://github.com/PEVsufferer/ViceSuite)**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · **ViceCrash** · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · [VImenu](https://github.com/PEVsufferer/VImenu). Settings and logs live in `%LOCALAPPDATA%\ViceSuite\ViceCrash\`.
 
 # ViceCrash
 
@@ -9,7 +9,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 ![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6)
 ![DirectX 12 / DRED 1.2](https://img.shields.io/badge/DirectX%2012-DRED%201.2-107C10)
-[![Release: v1.1.0](https://img.shields.io/badge/Release-v1.1.0-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.1.0)
+[![Release: v1.2.0](https://img.shields.io/badge/Release-v1.2.0-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.2.0)
 
 ## What It Does at a Glance
 
@@ -61,10 +61,10 @@ A mod writing through a null pointer (from the test suite):
 <summary>The raw report behind it</summary>
 
 ```
-ViceCrash v1.1.0 by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0
+ViceCrash v1.2.0 by PEVsufferer — https://github.com/PEVsufferer/ViceCrash — Licensed under GNU GPL-3.0
 
 [Report]
-version=1.1.0
+version=1.2.0
 kind=unhandled
 ...
 [Exception]
@@ -182,6 +182,7 @@ Output is in `build\bin\`.
 | **[ViceCrash](https://github.com/PEVsufferer/ViceCrash)** (this repo) | Crash catcher, D3D12 DRED GPU-fault analyzer and diagnostic viewer. |
 | [ViceMon](https://github.com/PEVsufferer/ViceMon) | In-process DirectX 12 performance overlay and FrameView-compatible CSV benchmarker. |
 | [VImenu](https://github.com/PEVsufferer/VImenu) | Single-player, offline mod menu and trainer overlay for DirectX 12. |
+| [ViceSuite](https://github.com/PEVsufferer/ViceSuite) | Hub for all five: unified keymap, `%LOCALAPPDATA%\ViceSuite\` layout and the all-in-one bundle. |
 
 ## License & Credits
 
