@@ -250,13 +250,14 @@ void GpuTab() {
     const auto& r = g_loaded.report;
     Text("GPU: " + r.Get("Gpu", "name"));
     const std::string release = r.Get("Gpu", "driverRelease");
-    Text("Driver: " + r.Get("Gpu", "driver") + (release.empty() ? "" : "  (" + release + ")"));
+    if (const auto driver = r.Get("Gpu", "driver"); !driver.empty())  // older reports have none
+        Text("Driver: " + driver + (release.empty() ? "" : "  (" + release + ")"));
     if (const auto set = r.Get("System", "workingSetMiB"); !set.empty())
         Text("Game memory: " + set + " MiB working set, " + r.Get("System", "commitMiB") + " MiB committed");
     ImGui::SeparatorText("Video memory");
     VramBar(r);
-    Text("Shared (system RAM) usage, bytes: " + r.Get("Gpu", "nonLocalUsage") + " of " +
-         r.Get("Gpu", "nonLocalBudget"));
+    if (const auto shared = r.Get("Gpu", "nonLocalUsage"); !shared.empty())
+        Text("Shared (system RAM) usage, bytes: " + shared + " of " + r.Get("Gpu", "nonLocalBudget"));
     ImGui::SeparatorText("DRED (what the GPU was doing)");
     const bool hooked = r.Get("Dred", "hooked") == "1", dred = r.Get("Dred", "enabled") == "1";
     ImGui::AlignTextToFramePadding();
@@ -501,7 +502,7 @@ void Style() {
     c[ImGuiCol_HeaderHovered] = {1.0f, 0.165f, 0.52f, 0.50f};
     c[ImGuiCol_HeaderActive] = {1.0f, 0.165f, 0.52f, 0.75f};
     c[ImGuiCol_Tab] = {0.08f, 0.10f, 0.17f, 1};
-    c[ImGuiCol_TabHovered] = {1.0f, 0.165f, 0.52f, 0.6f};
+    c[ImGuiCol_TabHovered] = {1.0f, 0.165f, 0.52f, 1.0f};  // brighter than selected, never dimmer
     c[ImGuiCol_TabSelected] = {1.0f, 0.165f, 0.52f, 0.85f};
     c[ImGuiCol_TabSelectedOverline] = {1.0f, 0.44f, 0.56f, 1};
     c[ImGuiCol_SeparatorHovered] = c[ImGuiCol_SeparatorActive] = {0.16f, 0.76f, 1.0f, 1};
