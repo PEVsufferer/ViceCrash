@@ -1,3 +1,7 @@
+<p align="center"><img src="assets/banner.png" alt="ViceCrash — part of ViceSuite" width="100%"></p>
+
+> Part of **ViceSuite**: [ViceASI](https://github.com/PEVsufferer/ViceASI) · **ViceCrash** · [ViceMon](https://github.com/PEVsufferer/ViceMon) · [ViceCam](https://github.com/PEVsufferer/ViceCam) · [VImenu](https://github.com/PEVsufferer/VImenu). Settings and logs live in `%LOCALAPPDATA%\ViceSuite\ViceCrash\`.
+
 # ViceCrash
 
 *Open-source Windows x64 DirectX 12 `.asi` crash catcher, D3D12 DRED GPU-fault analyzer, and diagnostic viewer.*
