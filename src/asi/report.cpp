@@ -671,7 +671,19 @@ void InitReportEnvironment() noexcept {
     DirOf(g_exePath, g_exeDir);
 
     const DWORD n = GetEnvironmentVariableW(L"VICECRASH_LOG_DIR", g_logDir, MAX_PATH);
-    if (!n || n >= MAX_PATH) _snwprintf_s(g_logDir, _TRUNCATE, L"%s\\ViceCrashLogs", g_asiDir);
+    if (!n || n >= MAX_PATH) {
+        // %LOCALAPPDATA%\ViceSuite\ViceCrash\ViceCrashLogs: reports never land in the game folder.
+        wchar_t base[MAX_PATH] = L"";
+        const DWORD b = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+        if (!b || b >= MAX_PATH) GetTempPathW(MAX_PATH, base);
+        const size_t len = wcslen(base);
+        if (len && base[len - 1] == L'\\') base[len - 1] = L'\0';
+        _snwprintf_s(g_logDir, _TRUNCATE, L"%s\\ViceSuite", base);
+        CreateDirectoryW(g_logDir, nullptr);
+        wcscat_s(g_logDir, L"\\ViceCrash");
+        CreateDirectoryW(g_logDir, nullptr);
+        wcscat_s(g_logDir, L"\\ViceCrashLogs");
+    }
     CreateDirectoryW(g_logDir, nullptr);
 
     using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);

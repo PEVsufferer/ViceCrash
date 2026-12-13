@@ -352,7 +352,7 @@ int wmain(int argc, wchar_t** argv) {
         for (const auto& m : vc::Modules(report))
             credits |= m.name == "ViceCrash.asi" && m.pevinfo.find("Author: PEVsufferer") != std::string::npos &&
                        m.pevinfo.find("(GPL-3.0-or-later);Version: " VICECRASH_VERSION) != std::string::npos &&
-                       m.company == "PEVsufferer" && !m.version.empty();
+                       m.company == "PEVsufferer / ViceSuite" && !m.version.empty();
         CHECK(credits);
     } else if (scenario == L"stack") {
         CHECK(report.Get("Exception", "name") == "STACK_OVERFLOW");

@@ -2,6 +2,8 @@
 #pragma code_page(65001)
 #include <winver.h>
 
+1 ICON "@VC_ICON@"
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
  PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
@@ -15,13 +17,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "PEVsufferer"
+            VALUE "CompanyName", "PEVsufferer / ViceSuite"
             VALUE "FileDescription", "@VC_DESCRIPTION@ - https://github.com/PEVsufferer/ViceCrash"
             VALUE "LegalCopyright", "Copyright (C) 2026 PEVsufferer — Licensed under GNU GPL-3.0"
             VALUE "FileVersion", "@PROJECT_VERSION@.0"
             VALUE "InternalName", "ViceCrash"
             VALUE "OriginalFilename", "@VC_FILENAME@"
-            VALUE "ProductName", "ViceCrash"
+            VALUE "ProductName", "ViceCrash (ViceSuite)"
             VALUE "ProductVersion", "@PROJECT_VERSION@.0"
         END
     END

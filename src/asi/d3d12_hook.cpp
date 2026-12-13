@@ -45,12 +45,21 @@ const char* g_infoStatus = "waiting for the game to create its device";
 
 bool CaptureRequested() noexcept {
     static const bool requested = [] {
-        wchar_t path[MAX_PATH + 16] = L"";
-        GetModuleFileNameW(g_self, path, MAX_PATH);
-        wchar_t* slash = wcsrchr(path, L'\\');
-        if (!slash) return false;
-        wcscpy_s(slash + 1, _countof(path) - (slash + 1 - path), L"ViceCrash.ini");
-        HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        // %LOCALAPPDATA%\ViceSuite\ViceCrash\ViceCrash.ini first, then a read-only copy beside the .asi.
+        wchar_t path[MAX_PATH + 48] = L"";
+        HANDLE file = INVALID_HANDLE_VALUE;
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH);
+        if (n && n < MAX_PATH) {
+            wcscat_s(path, L"\\ViceSuite\\ViceCrash\\ViceCrash.ini");
+            file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+        if (file == INVALID_HANDLE_VALUE) {
+            GetModuleFileNameW(g_self, path, MAX_PATH);
+            wchar_t* slash = wcsrchr(path, L'\\');
+            if (!slash) return false;
+            wcscpy_s(slash + 1, _countof(path) - (slash + 1 - path), L"ViceCrash.ini");
+            file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        }
         if (file == INVALID_HANDLE_VALUE) return false;
         char text[4096] = "";
         DWORD read = 0;
