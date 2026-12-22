@@ -526,7 +526,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         // For tools and tests: load, diagnose and export a report without a window. 0 = it parsed.
         if (argc > 2 && !wcscmp(argv[1], L"--verify-report")) {
             Load(argv[2]);
-            return g_loaded.valid && !vc::MarkdownReport(g_loaded.report).empty() ? 0 : 2;
+            const int rc = g_loaded.valid && !vc::MarkdownReport(g_loaded.report).empty() ? 0 : 2;
+            LocalFree(argv);
+            CoUninitialize();
+            return rc;
         }
         for (int i = 1; i < argc; ++i) {
             if (!wcscmp(argv[i], L"--crash") && i + 1 < argc) Open(argv[++i]);

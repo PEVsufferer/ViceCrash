@@ -15,7 +15,11 @@ DWORD WINAPI MonitorThread(void*) {
     for (;;) {
         SampleRuntime();
         ReassertExceptionFilter();
-        WaitForSingleObject(g_monitorWake, 1000);
+        if (g_monitorWake) {
+            WaitForSingleObject(g_monitorWake, 1000);
+        } else {
+            Sleep(1000);
+        }
     }
 }
 
@@ -25,7 +29,9 @@ BOOL CALLBACK Initialize(PINIT_ONCE, PVOID, PVOID*) {
     InstallD3D12Hook();
     InitReportEnvironment();
     SampleRuntime();
-    CloseHandle(CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr));
+    if (HANDLE thread = CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr)) {
+        CloseHandle(thread);
+    }
     OutputDebugStringA(PEV_BANNER "\n");
     return TRUE;
 }
@@ -56,6 +62,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     vc::g_monitorWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     vc::InstallCrashHandlers();
     vc::InstallD3D12Hook();  // only patches if the game already linked d3d12.dll
-    CloseHandle(CreateThread(nullptr, 0, vc::InitThread, nullptr, 0, nullptr));
+    if (HANDLE thread = CreateThread(nullptr, 0, vc::InitThread, nullptr, 0, nullptr)) {
+        CloseHandle(thread);
+    }
     return TRUE;
 }
