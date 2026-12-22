@@ -203,3 +203,5 @@ Copyright (C) 2026 **PEVsufferer**. Licensed under the [GNU General Public Licen
 
 The viewer uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT, Omar Cornut); see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Free & open source forever — if you'd like to help cover dev costs or buy me a coffee, [Ko-fi](https://ko-fi.com/devsott) is open (totally optional!).
