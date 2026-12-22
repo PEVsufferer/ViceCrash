@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ViceCrash VERSION 1.2.0 LANGUAGES CXX RC)
+project(ViceCrash VERSION 1.2.1 LANGUAGES CXX RC)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "ViceCrash is x64 only (configure with -A x64)")

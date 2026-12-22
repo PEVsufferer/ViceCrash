@@ -1,6 +1,6 @@
-# Third-party notices
+# Third-Party Notices & Attributions
 
-`ViceCrashUI.exe` includes [Dear ImGui](https://github.com/ocornut/imgui):
+ViceCrash is licensed under the GNU GPL v3.0 or later (see `LICENSE`). `ViceCrashUI.exe` includes [Dear ImGui](https://github.com/ocornut/imgui):
 
 ```
 The MIT License (MIT)

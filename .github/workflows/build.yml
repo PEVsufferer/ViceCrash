@@ -1,0 +1,67 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write  # gh release create on v* tags
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build (Release x64, /W4 /WX)
+        run: cmake --build build --config Release --parallel
+
+      - name: Self-tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { ./package_release.ps1 -Version "${{ github.ref_name }}" }
+          else { ./package_release.ps1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ViceCrash-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+
+      - name: Attest build provenance
+        if: github.event.repository.private == false
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            build/bin/ViceCrash.asi
+            build/bin/ViceCrashUI.exe
+
+      - name: Publish release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          # Idempotent: skip when a release for this tag already exists (e.g. published manually).
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; skipping creation."
+            exit 0
+          }
+          gh release create $tag (Get-ChildItem dist/*.zip).FullName dist/SHA256SUMS.txt `
+            --title "ViceCrash $tag" --generate-notes

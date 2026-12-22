@@ -9,7 +9,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 ![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6)
 ![DirectX 12 / DRED 1.2](https://img.shields.io/badge/DirectX%2012-DRED%201.2-107C10)
-[![Release: v1.2.0](https://img.shields.io/badge/Release-v1.2.0-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.2.0)
+[![Release: v1.2.1](https://img.shields.io/badge/Release-v1.2.1-orange)](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.2.1)
 
 ## What It Does at a Glance
 
@@ -172,6 +172,17 @@ ctest --test-dir build -C Release --output-on-failure
 Output is in `build\bin\`.
 
 </details>
+
+## Security & Verification
+
+- **Offline, single-player only:** `ViceCrash.asi` and `ViceCrashUI.exe` link no networking libraries, contact no symbol servers, and send no telemetry. Reports stay local under `%LOCALAPPDATA%\ViceSuite\ViceCrash\ViceCrashLogs\`. Do not use ViceCrash online or alongside anti-cheat software.
+- **License:** Licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)); third-party attributions (Dear ImGui, MIT) are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Verify downloads:** Every release includes `SHA256SUMS.txt` and GitHub build-provenance attestations:
+
+```powershell
+Get-FileHash .\ViceCrash-v<version>-win64.zip -Algorithm SHA256
+gh attestation verify .\ViceCrash-v<version>-win64.zip --owner PEVsufferer
+```
 
 ## More DirectX 12 & .asi Tools by PEVsufferer
 
